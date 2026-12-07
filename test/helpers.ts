@@ -38,3 +38,27 @@ export function machines(): { origin: string; laptop: string; server: string } {
   git(laptop, 'checkout', '-q', '-b', 'feat/x');
   return { origin, laptop, server };
 }
+
+/** One line of a transcript of session `id`, as Claude Code writes them. */
+export const sessionLine = ({ id, n, cwd }: { id: string; n: number | string; cwd: string }): string => `${JSON.stringify({ sessionId: id, cwd, n })}\n`;
+
+/**
+ * A laptop with a session of `id` in a repo: committed work, unsaved work in `pkg/`, a transcript last written at
+ * `oldMs` (so not active), an agent, and a hook that names a path of this machine.
+ */
+export function laptopWithSession({ id, oldMs }: { id: string; oldMs: number }): { home: string; claudeDir: string; stateDir: string; repo: string; transcript: string } {
+  const { laptop: repo } = machines();
+  fs.mkdirSync(path.join(repo, 'pkg'));
+  fs.writeFileSync(path.join(repo, 'pkg', 'wip.txt'), 'unsaved\n');
+  const home = tmp('laptop-home');
+  const claudeDir = path.join(home, '.claude');
+  const cwd = path.join(repo, 'pkg');
+  const transcript = path.join(claudeDir, 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'), `${id}.jsonl`);
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.writeFileSync(transcript, sessionLine({ id, n: 1, cwd }) + sessionLine({ id, n: 2, cwd }));
+  fs.utimesSync(transcript, new Date(oldMs), new Date(oldMs));
+  fs.mkdirSync(path.join(claudeDir, 'agents'));
+  fs.writeFileSync(path.join(claudeDir, 'agents', 'planner.md'), '# Planner\n');
+  fs.writeFileSync(path.join(claudeDir, 'settings.json'), JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: `${home}/bin/guard` }] }] } }));
+  return { home, claudeDir, stateDir: path.join(home, '.cchand'), repo, transcript };
+}

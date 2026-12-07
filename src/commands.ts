@@ -2,6 +2,7 @@
 // server for the laptop's `push` and `pull`, and answer with one JSON line the laptop reads.
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { LOCAL_SOCKET, runTunnel, serveClient } from './connect.js';
 import { localRunner } from './exec.js';
 import { handoffsIn, isHost, readHandoff } from './handoff.js';
 import { pullSession, pushSession, type Failure } from './laptop.js';
@@ -126,6 +127,25 @@ export async function pull(args: readonly string[], io: Io): Promise<number> {
     io.out(`  take it: git stash push -u && git switch ${r.branch}   (the stashed changes are in its first commits)\n`);
   }
   if (r.serverNote !== undefined) io.err(`${r.serverNote}\n`);
+  return 0;
+}
+
+/** Opens the tunnel and answers the server until Ctrl-C. */
+export async function connect(args: readonly string[], io: Io): Promise<number> {
+  const flags = parseFlags(args, { '--to': 'value' });
+  if (typeof flags === 'string') return (io.err(`${flags}\n`), 2);
+  const host = flags.options.get('--to');
+  if (flags.positional.length > 0 || typeof host !== 'string' || !isHost(host)) return (io.err('say where to: cchand connect --to <ssh host>\n'), 2);
+  const paths = laptopPaths(io);
+  const socket = path.join(paths.stateDir, LOCAL_SOCKET);
+  const server = await serveClient({ socket, ctx: { ...paths, home: io.home, nowMs: Date.now } });
+  const stopped = new Promise<void>((resolve) => {
+    process.once('SIGINT', resolve);
+    process.once('SIGTERM', resolve);
+  });
+  io.out(`The server can now ask this laptop for its sessions, and only that; every request is logged in ${path.join(paths.stateDir, 'client.log')}. Ctrl-C closes it.\n`);
+  await runTunnel({ remote: sshRemote(host), localSocket: socket, say: (line) => io.out(`${line}\n`), stopped });
+  await new Promise<void>((resolve) => server.close(() => resolve()));
   return 0;
 }
 

@@ -11,14 +11,15 @@ import { pullSession, pushSession } from '../src/laptop.js';
 import type { Remote } from '../src/remote.js';
 import { parseSessionId } from '../src/session-id.js';
 import { folderOf } from '../src/transcript.js';
-import { git, machines, tmp } from './helpers.js';
+import { git, laptopWithSession, sessionLine, tmp } from './helpers.js';
 
 const id = parseSessionId('a674947e-59dc-49d6-9e65-d665e9ae4821');
 assert.ok(id);
 const cli = { node: process.execPath, script: fileURLToPath(new URL('../src/cli.js', import.meta.url)) };
 const NOW = Date.now();
 const OLD = new Date(NOW - 10 * 60_000);
-const line = (n: number | string, cwd: string): string => `${JSON.stringify({ sessionId: id, cwd, n })}\n`;
+const line = (n: number | string, cwd: string): string => sessionLine({ id, n, cwd });
+const laptop = () => laptopWithSession({ id, oldMs: OLD.getTime() });
 
 /** A server home with fake `claude` and `tmux` first on its PATH; tmux writes what it was asked to `tmux.log`. */
 function server(): { home: string; bin: string } {
@@ -40,24 +41,6 @@ function fakeRemote({ home, bin }: { home: string; bin: string }): Remote {
     upload: ({ from, to }) => fs.promises.cp(from, path.join(home, to), { recursive: true }),
     download: ({ from, to }) => fs.promises.cp(path.join(home, from), to, { recursive: true }),
   };
-}
-
-/** A laptop with a session in a repo: committed work, unsaved work, a transcript and some settings. */
-function laptop(): { home: string; claudeDir: string; stateDir: string; repo: string; transcript: string } {
-  const { laptop: repo } = machines();
-  fs.mkdirSync(path.join(repo, 'pkg'));
-  fs.writeFileSync(path.join(repo, 'pkg', 'wip.txt'), 'unsaved\n');
-  const home = tmp('laptop-home');
-  const claudeDir = path.join(home, '.claude');
-  const cwd = path.join(repo, 'pkg');
-  const transcript = path.join(claudeDir, 'projects', folderOf(cwd), `${id}.jsonl`);
-  fs.mkdirSync(path.dirname(transcript), { recursive: true });
-  fs.writeFileSync(transcript, line(1, cwd) + line(2, cwd));
-  fs.utimesSync(transcript, OLD, OLD);
-  fs.mkdirSync(path.join(claudeDir, 'agents'));
-  fs.writeFileSync(path.join(claudeDir, 'agents', 'planner.md'), '# Planner\n');
-  fs.writeFileSync(path.join(claudeDir, 'settings.json'), JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: `${home}/bin/guard` }] }] } }));
-  return { home, claudeDir, stateDir: path.join(home, '.cchand'), repo, transcript };
 }
 
 test('push, then pull: the session, its unsaved work and the settings go; the server work and transcript come back', async () => {
