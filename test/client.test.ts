@@ -6,7 +6,9 @@ import * as http from 'node:http';
 import * as path from 'node:path';
 import { LOG, nextPause, serveClient } from '../src/connect.js';
 import type { Runner } from '../src/exec.js';
-import { fetchSession, laptopList, returnSession } from '../src/laptop-link.js';
+import { confirmHandoff, fetchSession, laptopList, returnSession } from '../src/laptop-link.js';
+import { readHandoff } from '../src/handoff.js';
+import { sha256File } from '../src/hash.js';
 import { accept, release } from '../src/server.js';
 import { serverPaths } from '../src/server-paths.js';
 import { parseSessionId } from '../src/session-id.js';
@@ -23,7 +25,7 @@ const fakeTmux: Runner = { run: async (_c, args) => ({ code: args[0] === 'has-se
 async function client(): Promise<{ l: ReturnType<typeof laptopWithSession>; socket: string; close: () => Promise<void> }> {
   const l = laptopWithSession({ id, oldMs: OLD });
   const socket = path.join(l.stateDir, 'client.sock');
-  const server = await serveClient({ socket, ctx: { claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, nowMs: () => NOW } });
+  const server = await serveClient({ socket, ctx: { claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, nowMs: () => NOW, host: 'droplet', cli } });
   return { l, socket, close: () => new Promise((resolve) => server.close(() => resolve())) };
 }
 
@@ -66,6 +68,10 @@ test('the server takes a session through the client, as a push brings it, and gi
     const accepted = await accept({ home, id, cli, runner: fakeTmux });
     assert.ok(accepted.ok, JSON.stringify(accepted));
     assert.equal(fs.readFileSync(path.join(accepted.cwd, 'wip.txt'), 'utf8'), 'unsaved\n');
+    assert.equal(await readHandoff({ stateDir: c.l.stateDir, id }), null, 'nothing is recorded before the server confirms');
+    assert.deepEqual(await confirmHandoff({ socket: c.socket, id, transcriptSha256: await sha256File(c.l.transcript) }), { ok: true });
+    assert.equal((await readHandoff({ stateDir: c.l.stateDir, id }))?.host, 'droplet');
+    assert.ok('SessionStart' in JSON.parse(fs.readFileSync(path.join(c.l.claudeDir, 'settings.json'), 'utf8')).hooks, 'the laptop warns when it is opened here');
 
     fs.writeFileSync(path.join(accepted.cwd, 'server.txt'), 'from the server\n');
     const transcript = fs.readdirSync(path.join(paths.claude, 'projects')).map((d) => path.join(paths.claude, 'projects', d, `${id}.jsonl`)).find((f) => fs.existsSync(f));
@@ -79,9 +85,10 @@ test('the server takes a session through the client, as a push brings it, and gi
     assert.deepEqual(back, { ok: true, outcome: 'updated', branch: `handoff/${id}` });
     assert.equal(git(c.l.repo, 'show', `handoff/${id}:pkg/server.txt`), 'from the server');
     assert.match(fs.readFileSync(c.l.transcript, 'utf8'), /"n":3/);
+    assert.equal(await readHandoff({ stateDir: c.l.stateDir, id }), null, 'back here: the handoff is over');
 
     const log = fs.readFileSync(path.join(c.l.stateDir, LOG), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { method: string; status: number });
-    assert.deepEqual(log.map((e) => [e.method, e.status]), [['list', 200], ['get-session', 200], ['get-code', 200], ['put-code', 200], ['put-session', 200]], 'every request is logged');
+    assert.deepEqual(log.map((e) => [e.method, e.status]), [['list', 200], ['get-session', 200], ['get-code', 200], ['confirm-handoff', 200], ['put-code', 200], ['put-session', 200]], 'every request is logged');
   } finally {
     await c.close();
   }
@@ -144,6 +151,27 @@ test('get-code and get-session refuse work and settings that hold a credential, 
     const session = await post({ socket: c.socket, method: 'get-session', body: JSON.stringify({ id }) });
     assert.deepEqual([session.status, session.json['reason']], [422, 'secrets']);
     assert.ok(!JSON.stringify([code.json, session.json]).includes(key));
+  } finally {
+    await c.close();
+  }
+});
+
+test('confirm-handoff: recorded only for this machine\'s session, unchanged since it was sent, and only once', async () => {
+  const c = await client();
+  try {
+    const sha = await sha256File(c.l.transcript);
+    const refused = async (body: object, status: number, reason: string) => {
+      const r = await post({ socket: c.socket, method: 'confirm-handoff', body: JSON.stringify(body) });
+      assert.deepEqual([r.status, r.json['reason']], [status, reason], JSON.stringify(body));
+    };
+    await refused({ id: '../../.claude.json', transcriptSha256: sha }, 400, 'bad_id');
+    await refused({ id, transcriptSha256: sha, host: 'evil.example' }, 400, 'bad_args');
+    await refused({ id, transcriptSha256: 'abc' }, 400, 'bad_args');
+    await refused({ id: '0b5a3f0e-1c1d-4e7a-9a43-7d1b2c3d4e5f', transcriptSha256: sha }, 404, 'unknown_session');
+    await refused({ id, transcriptSha256: 'f'.repeat(64) }, 409, 'changed_here');
+    assert.equal(await readHandoff({ stateDir: c.l.stateDir, id }), null);
+    assert.deepEqual(await confirmHandoff({ socket: c.socket, id, transcriptSha256: sha }), { ok: true });
+    await refused({ id, transcriptSha256: sha }, 409, 'handed_off');
   } finally {
     await c.close();
   }

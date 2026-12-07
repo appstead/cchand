@@ -1,4 +1,4 @@
-// The laptop's client: the only things the server may ask of this machine through the tunnel. Five methods and no
+// The laptop's client: the only things the server may ask of this machine through the tunnel. Six methods and no
 // more: no method reads a path the server names or runs what it says. A session is named by id, checked as a UUID and
 // then looked up in this machine's own list; every request is written to the client's log.
 import * as fs from 'node:fs';
@@ -7,16 +7,17 @@ import * as path from 'node:path';
 import type { Readable } from 'node:stream';
 import { exportCode, importCode } from './code.js';
 import { Git } from './git.js';
-import { readHandoff } from './handoff.js';
+import { readHandoff, recordHandoff } from './handoff.js';
 import { sha256File } from './hash.js';
+import { cchandCommand, cchandHooks, isCchandGroup } from './hook.js';
 import { readParcel } from './parcel.js';
 import { pullTranscript } from './pull.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 import { findSession, isActive, listSessions } from './sessions.js';
-import { collectSettings } from './settings.js';
+import { addHooks, collectSettings } from './settings.js';
 import { BUNDLE, SETTINGS_DIR, TRANSCRIPT } from './transfer.js';
 
-export const METHODS = ['list', 'get-session', 'get-code', 'put-session', 'put-code'] as const;
+export const METHODS = ['list', 'get-session', 'get-code', 'confirm-handoff', 'put-session', 'put-code'] as const;
 export type Method = (typeof METHODS)[number];
 export const isMethod = (word: string): word is Method => (METHODS as readonly string[]).includes(word);
 
@@ -26,6 +27,10 @@ export interface ClientContext {
   stateDir: string;
   home: string;
   nowMs: () => number;
+  /** The ssh host the tunnel goes to: the server a confirmed session is now on. */
+  host: string;
+  /** node and cchand's script, for the hook that warns when a handed-off session is opened here. */
+  cli: { node: string; script: string };
 }
 
 /** What goes back: a JSON answer, or a parcel of files from a folder the caller removes once it is sent. */
@@ -135,6 +140,27 @@ async function getCode(ctx: ClientContext, args: Record<string, unknown>): Promi
   return { kind: 'parcel', meta, dir, paths: code.bundle === null ? [] : [BUNDLE] };
 }
 
+/**
+ * The server has the session running: from now on it is the server's. Recorded only if the copy here is still the one
+ * `get-session` gave (by its hash) and nobody is writing it, so the two never both go on unnoticed.
+ */
+async function confirmHandoff(ctx: ClientContext, args: Record<string, unknown>): Promise<Reply> {
+  if (!onlyKeys(args, ['id', 'transcriptSha256'])) return refuse(400, 'bad_args', 'confirm-handoff takes an id and the hash of the transcript');
+  const sha256 = args['transcriptSha256'];
+  if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) return refuse(400, 'bad_args', 'not a sha256');
+  const id = parseSessionId(args['id']);
+  if (id === null) return refuse(400, 'bad_id', 'not a session id');
+  const session = await findSession({ claudeDir: ctx.claudeDir, id });
+  if (session === null || session.cwd === null) return refuse(404, 'unknown_session', `no session ${id} on this machine`);
+  if ((await readHandoff({ stateDir: ctx.stateDir, id })) !== null) return refuse(409, 'handed_off', `session ${id} is already recorded as away`);
+  if (isActive({ session, nowMs: ctx.nowMs() }) || (await sha256File(session.file)) !== sha256) {
+    return refuse(409, 'changed_here', `session ${id} was written here after it was sent: stop it on the server, and send it again`);
+  }
+  await recordHandoff({ stateDir: ctx.stateDir, handoff: { id, host: ctx.host, sha256, at: new Date(ctx.nowMs()).toISOString(), cwd: session.cwd } });
+  await addHooks({ claudeDir: ctx.claudeDir, hooks: cchandHooks({ command: cchandCommand(ctx.cli), role: 'laptop' }), stale: isCchandGroup });
+  return { kind: 'json', status: 200, body: { ok: true } };
+}
+
 /** A parcel that arrived, into a fresh folder; its meta must be an object with only `keys`. */
 async function receive({ input, only, keys }: { input: Readable; only: string; keys: readonly string[] }): Promise<{ dir: string; meta: Record<string, unknown>; files: string[] } | Reply> {
   const dir = await stage();
@@ -185,14 +211,17 @@ async function putCode(ctx: ClientContext, input: Readable): Promise<Reply> {
 
 /** Answers one request. A method not in the list is refused before anything is read. */
 export async function handle({ method, input, ctx }: { method: string; input: Readable; ctx: ClientContext }): Promise<Reply> {
-  if (!isMethod(method)) return refuse(404, 'no_such_method', 'the client answers list, get-session, get-code, put-session and put-code');
+  if (!isMethod(method)) return refuse(404, 'no_such_method', `the client answers ${METHODS.join(', ')}`);
   switch (method) {
     case 'list':
     case 'get-session':
-    case 'get-code': {
+    case 'get-code':
+    case 'confirm-handoff': {
       const args = await readArgs(input);
       if (args === null) return refuse(400, 'bad_args', 'the arguments are not a small JSON object');
-      return method === 'list' ? list(ctx) : method === 'get-session' ? getSession(ctx, args) : getCode(ctx, args);
+      if (method === 'list') return list(ctx);
+      if (method === 'get-session') return getSession(ctx, args);
+      return method === 'get-code' ? getCode(ctx, args) : confirmHandoff(ctx, args);
     }
     case 'put-session':
       return putSession(ctx, input);

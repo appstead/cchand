@@ -93,6 +93,13 @@ export async function fetchSession({ socket, id, base, dir }: { socket: string; 
   return checked.ok ? { ok: true } : { ok: false, reason: 'bad_transfer', message: checked.message };
 }
 
+/** Tells the laptop the server now runs the session (after `accept`): it records the handoff, or says it changed since. */
+export async function confirmHandoff({ socket, id, transcriptSha256 }: { socket: string; id: SessionId; transcriptSha256: string }): Promise<{ ok: true } | LinkFailure> {
+  const a = await call({ socket, method: 'confirm-handoff', send: { json: { id, transcriptSha256 } } });
+  if ('ok' in a) return a;
+  return a.kind === 'json' && a.status === 200 ? { ok: true } : failureOf(a, 'confirm-handoff');
+}
+
 /** Gives the laptop what `release` packed in `dir`: the code first, then the transcript, which ends the handoff there. */
 export async function returnSession({ socket, id, dir }: { socket: string; id: SessionId; dir: string }): Promise<{ ok: true; outcome: unknown; branch: unknown } | LinkFailure> {
   const read = await readTransfer({ dir, id });

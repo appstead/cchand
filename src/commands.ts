@@ -138,7 +138,7 @@ export async function connect(args: readonly string[], io: Io): Promise<number> 
   if (flags.positional.length > 0 || typeof host !== 'string' || !isHost(host)) return (io.err('say where to: cchand connect --to <ssh host>\n'), 2);
   const paths = laptopPaths(io);
   const socket = path.join(paths.stateDir, LOCAL_SOCKET);
-  const server = await serveClient({ socket, ctx: { ...paths, home: io.home, nowMs: Date.now } });
+  const server = await serveClient({ socket, ctx: { ...paths, home: io.home, nowMs: Date.now, host, cli: io.cli } });
   const stopped = new Promise<void>((resolve) => {
     process.once('SIGINT', resolve);
     process.once('SIGTERM', resolve);
