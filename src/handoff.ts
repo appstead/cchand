@@ -58,3 +58,8 @@ export async function readHandoff({ stateDir, id }: { stateDir: string; id: Sess
   if (handoff === null || handoff.id !== id) throw new Error(`readHandoff: ${file} is not a handoff record of ${id}`);
   return handoff;
 }
+
+/** Forgets the handoff: the session belongs to this machine again. No record is not an error. */
+export async function clearHandoff({ stateDir, id }: { stateDir: string; id: SessionId }): Promise<void> {
+  await fs.promises.rm(fileOf({ stateDir, id }), { force: true });
+}
