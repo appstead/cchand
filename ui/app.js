@@ -687,11 +687,15 @@ function phoneBringBack(id) {
     if (!r.json.ok) return void changed.lastChild.replaceWith(el('p', { class: 'muted small' }, r.json.message));
     const c = r.json.changes;
     if (c === null) return void changed.lastChild.replaceWith(el('p', { class: 'muted small' }, 'cchand has no record of the commit it arrived at, so it cannot say.'));
+    if (c.total === 0 && c.commits === 0) return void changed.lastChild.replaceWith(el('p', { class: 'muted small' }, 'Nothing changed on the server.'));
+    // replaceChildren, unlike el, would show a null as the text "null".
     changed.replaceChildren(
-      el('div', { class: 'title' }, 'Changed on the server'),
-      el('div', { class: 'muted small' }, `${c.total} files · +${c.added} −${c.removed} · ${c.commits} commits`),
-      el('ul', { class: 'files' }, ...c.files.map((f) => el('li', {}, el('span', { class: `fs ${status[f.status]}` }, status[f.status]), el('span', { class: 'mono' }, f.path)))),
-      c.total > c.files.length ? el('div', { class: 'muted small' }, `and ${c.total - c.files.length} more`) : null,
+      ...[
+        el('div', { class: 'title' }, 'Changed on the server'),
+        el('div', { class: 'muted small' }, `${c.total} files · +${c.added} −${c.removed} · ${c.commits} commits`),
+        el('ul', { class: 'files' }, ...c.files.map((f) => el('li', {}, el('span', { class: `fs ${status[f.status]}` }, status[f.status]), el('span', { class: 'mono' }, f.path)))),
+        c.total > c.files.length ? el('div', { class: 'muted small' }, `and ${c.total - c.files.length} more`) : null,
+      ].filter((n) => n !== null),
     );
   });
   phoneLayout({
