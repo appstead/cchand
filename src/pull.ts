@@ -1,11 +1,12 @@
 // A session coming back: the copy from the server is put here without losing either version. When the two have split,
 // the server's copy becomes a session of its own beside this one, under a new id, the way `claude --fork-session`
 // makes one: every line's `sessionId` is the new id.
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
 import { clearHandoff, readHandoff, type Handoff } from './handoff.js';
+import { sha256File } from './hash.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 import { findSession } from './sessions.js';
 import { folderOf, installTranscript } from './transcript.js';
@@ -44,12 +45,6 @@ function freshId(): SessionId {
   return id;
 }
 
-async function sha256Of(file: string): Promise<string> {
-  const hash = createHash('sha256');
-  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
-  return hash.digest('hex');
-}
-
 /** Each line of `source` with `sessionId` set to `to` where it was `from`; a line that is not JSON goes as it is. */
 async function writeFork({ source, target, from, to }: { source: string; target: string; from: SessionId; to: SessionId }): Promise<void> {
   const tmp = `${target}.tmp-${process.pid}`;
@@ -81,7 +76,7 @@ async function writeFork({ source, target, from, to }: { source: string; target:
 export async function pullTranscript({ claudeDir, stateDir, id, cwd, source, newId = freshId, now = Date.now }: PullArgs): Promise<PullResult> {
   const handoff = await readHandoff({ stateDir, id });
   const here = await findSession({ claudeDir, id });
-  const writtenHereAfterHandoff = handoff !== null && here !== null && (await sha256Of(here.file)) !== handoff.sha256;
+  const writtenHereAfterHandoff = handoff !== null && here !== null && (await sha256File(here.file)) !== handoff.sha256;
 
   const installed = await installTranscript({ claudeDir, id, cwd, source, now });
   let outcome: PullOutcome;
