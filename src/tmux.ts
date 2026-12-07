@@ -52,6 +52,16 @@ const TRUST_YES = 'Yes, I trust this folder';
 const TRUST_YES_REPO = `${TRUST_YES} and its repository`;
 const REPO_LINE = 'This folder is part of the repository at:';
 
+/** The Yes this prompt asks for, when it names a folder in `worktree` (and, asked for its repository, `repo`); else null. */
+function ourTrustPrompt({ lines, worktree, repo }: { lines: readonly string[]; worktree: string; repo: string }): string | null {
+  if (!lines.includes('Accessing workspace:') || !lines.some((l) => l === worktree || l.startsWith(`${worktree}/`))) return null;
+  if (!lines.some((l) => l.endsWith(TRUST_YES_REPO))) return TRUST_YES;
+  return lines.includes(REPO_LINE) && lines.includes(repo) ? TRUST_YES_REPO : null;
+}
+
+/** Steps down from "No, exit" at most this often: a key sent before the prompt takes keys is lost. */
+const MAX_DOWNS = 3;
+
 /**
  * Answers Claude's "Do you trust this folder?" for a session cchand itself started in its `worktree`, of the user's own
  * repository. Only that prompt, naming a folder in that worktree, is answered; anything else is left for the user. A
@@ -60,29 +70,29 @@ const REPO_LINE = 'This folder is part of the repository at:';
  */
 export async function acceptTrust({ runner, id, worktree, repo, pause, tries = 20 }: { runner: Runner; id: SessionId; worktree: string; repo: string; pause: (ms: number) => Promise<void>; tries?: number }): Promise<TrustOutcome> {
   const target = `=${tmuxName(id)}:`;
-  const look = async (): Promise<string | null> => {
-    const r = await runner.run('tmux', ['capture-pane', '-p', '-J', '-t', target]);
-    return r.code === 0 ? r.stdout : null;
-  };
+  let seen = false;
+  let downs = 0;
   for (let i = 0; i < tries; i++) {
     await pause(500);
-    const pane = await look();
-    if (pane === null) return 'ended';
-    if (!pane.includes(TRUST_YES)) continue;
-    const lines = pane.split('\n').map((l) => l.trim());
-    if (!pane.includes('Accessing workspace:') || !lines.some((l) => l === worktree || l.startsWith(`${worktree}/`))) return 'unrecognized';
-    const yes = lines.some((l) => l.endsWith(TRUST_YES_REPO)) ? TRUST_YES_REPO : TRUST_YES;
-    if (yes === TRUST_YES_REPO && !(lines.includes(REPO_LINE) && lines.includes(repo))) return 'unrecognized';
-    // The cursor starts on "No, exit": one step down, checked, then Enter.
-    await runner.run('tmux', ['send-keys', '-t', target, 'Down']);
-    await pause(300);
-    const moved = await look();
-    if (moved === null) return 'ended';
-    if (!moved.split('\n').some((l) => l.trim() === `❯ ${yes}`)) return 'unrecognized';
-    await runner.run('tmux', ['send-keys', '-t', target, 'Enter']);
-    return 'accepted';
+    const r = await runner.run('tmux', ['capture-pane', '-p', '-J', '-t', target]);
+    if (r.code !== 0) return 'ended';
+    if (!r.stdout.includes(TRUST_YES)) continue;
+    seen = true;
+    // The prompt may still be drawing: it is looked at again rather than judged on one frame.
+    const lines = r.stdout.split('\n').map((l) => l.trim());
+    const yes = ourTrustPrompt({ lines, worktree, repo });
+    if (yes === null) continue;
+    // Enter only with the cursor seen on that Yes; it starts on "No, exit".
+    if (lines.includes(`❯ ${yes}`)) {
+      await runner.run('tmux', ['send-keys', '-t', target, 'Enter']);
+      return 'accepted';
+    }
+    if (lines.includes('❯ No, exit') && downs < MAX_DOWNS) {
+      await runner.run('tmux', ['send-keys', '-t', target, 'Down']);
+      downs++;
+    }
   }
-  return 'no_prompt';
+  return seen ? 'unrecognized' : 'no_prompt';
 }
 
 /** The most of a pane the page is shown: its last lines, as the terminal draws them. */

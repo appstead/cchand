@@ -62,17 +62,21 @@ const trustPane = ({ folder = WORK, cursor = 'No', repo }: { folder?: string; cu
   return ` Accessing workspace:\n ${folder}\n Quick safety check: Is this a project you created or one you trust?\n${asks}   ${cursor === 'No' ? '❯' : ' '} No, exit\n ${cursor === 'Yes' ? '❯' : ' '} ${yes}\n Enter to confirm · Esc to cancel\n`;
 };
 
-/** A pane that shows `panes` one per look (the last one stays); keys sent move nothing unless `moves`, else to `moved`. */
-function paneTmux({ panes, moves = true, moved = trustPane({ cursor: 'Yes' }) }: { panes: (string | null)[]; moves?: boolean; moved?: string }): Runner & { keys: string[] } {
+/**
+ * A pane that shows `panes` one per look (the last one stays); a Down shows `moved`, unless `moves` is false or it is one
+ * of the first `lost` Downs, sent before the prompt took keys.
+ */
+function paneTmux({ panes, moves = true, moved = trustPane({ cursor: 'Yes' }), lost = 0 }: { panes: (string | null)[]; moves?: boolean; moved?: string; lost?: number }): Runner & { keys: string[] } {
   const keys: string[] = [];
   let look = 0;
   let down = false;
+  let downs = 0;
   return {
     keys,
     run: async (_c, args) => {
       if (args[0] === 'send-keys') {
         keys.push(String(args.at(-1)));
-        if (args.at(-1) === 'Down' && moves) down = true;
+        if (args.at(-1) === 'Down' && moves && ++downs > lost) down = true;
         return { code: 0, stdout: '', stderr: '' };
       }
       const pane = down ? moved : (panes[Math.min(look++, panes.length - 1)] ?? null);
@@ -100,9 +104,15 @@ test('acceptTrust: in a worktree the prompt that trusts its repository too is an
     assert.equal(await acceptTrust({ runner: t, id, worktree: WORK, repo: REPO, pause }), 'unrecognized', String(repo));
     assert.deepEqual(t.keys, []);
   }
-  const plain = paneTmux({ panes: [trustPane({ repo: REPO })], moved: trustPane({ cursor: 'Yes' }) });
-  assert.equal(await acceptTrust({ runner: plain, id, worktree: WORK, repo: REPO, pause }), 'unrecognized', 'the cursor must be on the Yes it was asked');
-  assert.deepEqual(plain.keys, ['Down']);
+});
+
+test('acceptTrust: a prompt still drawing is looked at again, and a Down sent before it took keys is sent again', async () => {
+  const drawing = paneTmux({ panes: [trustPane({ repo: null }), trustPane({ repo: REPO })], moved: trustPane({ repo: REPO, cursor: 'Yes' }) });
+  assert.equal(await acceptTrust({ runner: drawing, id, worktree: WORK, repo: REPO, pause }), 'accepted');
+  assert.deepEqual(drawing.keys, ['Down', 'Enter']);
+  const early = paneTmux({ panes: [trustPane({ repo: REPO })], moved: trustPane({ repo: REPO, cursor: 'Yes' }), lost: 1 });
+  assert.equal(await acceptTrust({ runner: early, id, worktree: WORK, repo: REPO, pause }), 'accepted');
+  assert.deepEqual(early.keys, ['Down', 'Down', 'Enter']);
 });
 
 test('acceptTrust: a prompt for another folder, or a cursor that did not reach Yes, is left for the user', async () => {
@@ -113,7 +123,7 @@ test('acceptTrust: a prompt for another folder, or a cursor that did not reach Y
   }
   const stuck = paneTmux({ panes: [trustPane()], moves: false });
   assert.equal(await acceptTrust({ runner: stuck, id, worktree: WORK, repo: REPO, pause }), 'unrecognized');
-  assert.deepEqual(stuck.keys, ['Down'], 'no Enter on what may be No');
+  assert.deepEqual(stuck.keys, ['Down', 'Down', 'Down'], 'a few Downs, and no Enter while the cursor is not seen on Yes');
 });
 
 test('acceptTrust: no prompt in time, or no pane at all, sends nothing', async () => {
