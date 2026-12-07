@@ -71,7 +71,7 @@ export function webRoutes(ctx: WebContext): Routes {
   };
 
   return {
-    'GET /api/me': async ({ device }) => ({ status: 200, body: { ok: true, device: { id: device.id, name: device.name, pairedAt: device.pairedAt } } }),
+    'GET /api/me': async ({ device, via }) => ({ status: 200, body: { ok: true, via, device: { id: device.id, name: device.name, pairedAt: device.pairedAt } } }),
 
     'GET /api/status': async () => {
       const [claude, laptop] = await Promise.all([ready(), laptopList({ socket: ctx.laptopSocket, timeoutMs: 5_000 })]);

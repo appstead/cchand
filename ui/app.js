@@ -2,6 +2,40 @@
 
 const app = document.getElementById('app');
 
+// In Telegram the page opens with what Telegram signed in its address (#tgWebAppData=…): read once, then the address is
+// the page's own again. The session it buys is kept for this tab only, so a reload inside Telegram keeps it.
+const tg = {
+  initData: new URLSearchParams(location.hash.slice(1)).get('tgWebAppData'),
+  token: sessionStorage.getItem('cchand-tg'),
+  routes: JSON.parse(sessionStorage.getItem('cchand-tg-routes') ?? 'null'),
+};
+if (tg.initData) history.replaceState(null, '', `${location.pathname}#/sessions`);
+const inTelegram = () => tg.initData !== null || tg.token !== null;
+
+/** Whether this page may make a call: all of them on the server's page, the phone's list in Telegram. */
+const can = (key) => !inTelegram() || (tg.routes ?? []).includes(key);
+
+/** Signs the Mini App in with what Telegram signed; true when it got a session. */
+async function signInTelegram() {
+  if (!tg.initData) return false;
+  const initData = tg.initData;
+  tg.initData = '';
+  const res = await fetch('/api/miniapp/auth', { method: 'POST', headers: { 'x-cchand': '1', 'content-type': 'application/json' }, body: JSON.stringify({ initData }) });
+  const json = await res.json().catch(() => ({}));
+  if (!json.ok) return (telegramScreen(json.message ?? 'Telegram could not sign you in'), false);
+  [tg.token, tg.routes] = [json.token, json.routes];
+  sessionStorage.setItem('cchand-tg', json.token);
+  sessionStorage.setItem('cchand-tg-routes', JSON.stringify(json.routes));
+  return true;
+}
+
+function telegramScreen(message) {
+  clearInterval(store.timer);
+  sessionStorage.removeItem('cchand-tg');
+  tg.token = null;
+  app.replaceChildren(el('main', { class: 'narrow' }, el('h1', {}, 'cchand'), el('p', {}, message), el('p', { class: 'muted small' }, 'Close this and open it again from the cchand bot in Telegram.')));
+}
+
 /** Builds an element: el('p', {class: 'muted'}, 'text', child). Attributes starting with "on" are listeners. */
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -15,8 +49,9 @@ function el(tag, attrs = {}, ...children) {
 }
 
 /** A call to the API; a change carries the header the server asks of every change. */
-async function api(method, path, body) {
+async function api(method, path, body, again = true) {
   const init = { method, headers: {} };
+  if (tg.token) init.headers['x-cchand-tg'] = tg.token;
   if (method !== 'GET') {
     init.headers['x-cchand'] = '1';
     init.headers['content-type'] = 'application/json';
@@ -25,8 +60,11 @@ async function api(method, path, body) {
   const res = await fetch(path, init);
   const json = await res.json().catch(() => ({ ok: false, message: 'the server answered with something that is not JSON' }));
   if (res.status === 401) {
-    pairingScreen();
-    throw new Error('not paired');
+    if (json.reason === 'not_signed_in') {
+      if (again && (await signInTelegram())) return api(method, path, body, false);
+      if (tg.initData !== '') telegramScreen('This page is not signed in.');
+    } else pairingScreen();
+    throw new Error('not signed in');
   }
   return { status: res.status, json };
 }
@@ -354,8 +392,8 @@ function claudeCard() {
   return box;
 }
 
-function telegramCard(tg) {
-  const bot = tg.bot;
+function telegramCard(t) {
+  const bot = t.bot;
   const box = el('div', { class: 'panel' });
   const error = el('p', { class: 'error', role: 'alert' });
   const token = el('input', { class: 'wide', type: 'password', placeholder: '123456789:AA…', autocomplete: 'off', spellcheck: 'false' });
@@ -383,12 +421,12 @@ function telegramCard(tg) {
         ? `Bot ${bot.username ? `@${bot.username}` : bot.botId} is running.`
         : `Bot ${bot.botId}: not running.`;
   const pairing = el('div');
-  if (bot.set && bot.running) {
-    const who = tg.paired ? `Answers ${tg.paired.name}, paired ${new Date(tg.paired.pairedAt).toLocaleString()}.` : 'Not paired with anyone yet: it answers no one.';
+  if (bot.set && bot.running && can('GET /api/telegram')) {
+    const who = t.paired ? `Answers ${t.paired.name}, paired ${new Date(t.paired.pairedAt).toLocaleString()}.` : 'Not paired with anyone yet: it answers no one.';
     const pairButton = el(
       'button',
       {
-        class: tg.paired ? 'ghost' : '',
+        class: t.paired ? 'ghost' : '',
         onclick: async () => {
           error.textContent = '';
           const r = await api('POST', '/api/telegram/pair');
@@ -399,21 +437,21 @@ function telegramCard(tg) {
           );
         },
       },
-      tg.paired ? 'Pair again' : 'Pair your Telegram',
+      t.paired ? 'Pair again' : 'Pair your Telegram',
     );
     pairing.append(
       el('p', {}, who),
-      tg.paired ? el('p', { class: 'muted small' }, 'Pairing again replaces whom the bot answers.') : '',
-      el('div', { class: 'row' }, pairButton, tg.paired ? el('button', { class: 'ghost', onclick: async () => (await api('POST', '/api/telegram/unpair'), render()) }, 'Unpair') : ''),
+      t.paired ? el('p', { class: 'muted small' }, 'Pairing again replaces whom the bot answers.') : '',
+      el('div', { class: 'row' }, can('POST /api/telegram/pair') ? pairButton : '', t.paired ? el('button', { class: 'ghost', onclick: async () => (await api('POST', '/api/telegram/unpair'), render()) }, 'Unpair') : ''),
     );
   }
   box.replaceChildren(
     el('h2', {}, 'Telegram bot'),
     el('p', {}, state),
     pairing,
-    el('p', { class: 'muted small' }, 'cchand’s own bot, from @BotFather; this page opens in it as a Mini App. The token is kept on the server (0600) and never shown again. From a terminal: ', el('code', {}, 'cchand telegram token'), ', then restart ', el('code', {}, 'cchand serve'), '.'),
-    save,
-    bot.set ? el('button', { class: 'ghost', onclick: async () => (await api('POST', '/api/telegram/token/clear'), render()) }, 'Remove') : '',
+    inTelegram() ? '' : el('p', { class: 'muted small' }, 'cchand’s own bot, from @BotFather; this page opens in it as a Mini App. The token is kept on the server (0600) and never shown again. From a terminal: ', el('code', {}, 'cchand telegram token'), ', then restart ', el('code', {}, 'cchand serve'), '.'),
+    can('POST /api/telegram/token') ? save : '',
+    bot.set && can('POST /api/telegram/token/clear') ? el('button', { class: 'ghost', onclick: async () => (await api('POST', '/api/telegram/token/clear'), render()) }, 'Remove') : '',
     error,
   );
   return box;
@@ -483,7 +521,9 @@ async function settingsView() {
     claudeCard(),
     telegramCard(tg.json.ok ? tg.json : { bot: { set: false } }),
     tunnel.json.ok ? tunnelCard(tunnel.json) : '',
-    el('div', { class: 'panel' }, el('h2', {}, 'This browser'), el('p', { class: 'muted small' }, `Paired ${me.json.device ? new Date(me.json.device.pairedAt).toLocaleString() : ''}. A new device: run `, el('code', {}, 'cchand pair'), ' on the server.')),
+    me.json.via === 'telegram'
+      ? el('div', { class: 'panel' }, el('h2', {}, 'This phone'), el('p', { class: 'muted small' }, `Signed in through Telegram as ${me.json.device?.name ?? ''}. The bot’s token, pairing and the tunnel are changed on the server’s page.`))
+      : el('div', { class: 'panel' }, el('h2', {}, 'This browser'), el('p', { class: 'muted small' }, `Paired ${me.json.device ? new Date(me.json.device.pairedAt).toLocaleString() : ''}. A new device: run `, el('code', {}, 'cchand pair'), ' on the server.')),
   );
 }
 
@@ -531,8 +571,15 @@ async function reload() {
 }
 
 async function start0() {
-  const r = await fetch('/api/me');
-  if (r.status === 401) return pairingScreen();
+  if (inTelegram()) {
+    document.body.classList.add('telegram');
+    await api('GET', '/api/me');
+  } else {
+    const r = await fetch('/api/me');
+    const reason = r.status === 401 ? (await r.json().catch(() => ({}))).reason : null;
+    if (reason === 'not_signed_in') return telegramScreen('This is cchand’s address for Telegram.');
+    if (r.status === 401) return pairingScreen();
+  }
   await Promise.all([refreshSessions(), refreshStatus()]);
   render();
   clearInterval(store.timer);
@@ -540,4 +587,4 @@ async function start0() {
 }
 
 window.addEventListener('hashchange', render);
-start0().catch((e) => app.replaceChildren(el('p', { class: 'error' }, `cannot reach the server: ${e.message}`)));
+start0().catch((e) => e.message !== 'not signed in' && app.replaceChildren(el('p', { class: 'error' }, `cannot reach the server: ${e.message}`)));

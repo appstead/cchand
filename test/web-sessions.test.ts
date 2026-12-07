@@ -101,7 +101,7 @@ test('GET /api/sessions: the laptop through its client and the sessions here; wi
   const call = async () => {
     const route = routes['GET /api/sessions'];
     assert.ok(route);
-    return (await route({ method: 'GET', path: '/api/sessions', query: new URLSearchParams(), body: null, device })).body as Record<string, unknown>;
+    return (await route({ method: 'GET', path: '/api/sessions', query: new URLSearchParams(), body: null, device, via: 'browser' })).body as Record<string, unknown>;
   };
 
   const offline = await call();
@@ -134,7 +134,7 @@ test('GET /api/status: Claude here is asked at most every 30 s; the laptop is co
   const status = async () => {
     const route = routes['GET /api/status'];
     assert.ok(route);
-    return (await route({ method: 'GET', path: '/api/status', query: new URLSearchParams(), body: null, device })).body as Record<string, unknown>;
+    return (await route({ method: 'GET', path: '/api/status', query: new URLSearchParams(), body: null, device, via: 'browser' })).body as Record<string, unknown>;
   };
   assert.deepEqual(await status(), { ok: true, claude: { claude: '2.1.337', login: { state: 'signed-in', expiresAt: null }, ready: true }, laptop: { connected: false } });
   now += 29_000;

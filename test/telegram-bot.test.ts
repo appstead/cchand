@@ -137,7 +137,7 @@ test('httpTelegram: the result, Telegram\'s refusal with its code, and no token 
   for (const err of [limited, broken, e]) assert.ok(!(err as Error).message.includes(TOKEN.split(':')[1] ?? 'x'));
 });
 
-const req = (body: unknown = null): ApiRequest => ({ method: 'POST', path: '', query: new URLSearchParams(), body, device: { id: 'd', sha256: 'x', name: 'n', pairedAt: '' } });
+const req = (body: unknown = null): ApiRequest => ({ method: 'POST', path: '', query: new URLSearchParams(), body, device: { id: 'd', sha256: 'x', name: 'n', pairedAt: '' }, via: 'browser' });
 
 test('POST /api/telegram/pair: a code and its t.me link for the running bot; none without one', async () => {
   const stateDir = tmp('tg-routes');

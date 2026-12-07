@@ -87,7 +87,7 @@ test('POST /api/claude/login/code: Claude is asked afresh, not from the 30 s ans
   const call = async (key: string, body: unknown = null) => {
     const route = routes[key];
     assert.ok(route);
-    return route({ method: 'POST', path: '', query: new URLSearchParams(), body, device });
+    return route({ method: 'POST', path: '', query: new URLSearchParams(), body, device, via: 'browser' });
   };
   assert.deepEqual(((await call('GET /api/status')).body as { claude: { login: unknown } }).claude.login, { state: 'signed-out' });
   assert.equal((await call('POST /api/claude/login')).status, 200);

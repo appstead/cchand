@@ -75,7 +75,7 @@ test('the page stores and removes the token, and never gets it back; storing one
   const call = async (key: string, body: unknown = null) => {
     const route = routes[key];
     assert.ok(route);
-    return route({ method: 'POST', path: '', query: new URLSearchParams(), body, device });
+    return route({ method: 'POST', path: '', query: new URLSearchParams(), body, device, via: 'browser' });
   };
   assert.equal((await call('POST /api/telegram/token', { token: 'nope' })).status, 400);
   const stored = await call('POST /api/telegram/token', { token: TOKEN });

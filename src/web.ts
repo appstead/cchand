@@ -6,9 +6,12 @@ import * as http from 'node:http';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deviceOf, redeemPairing, type Device } from './web-auth.js';
+import type { SignIn } from './web-miniapp.js';
 
 export const COOKIE = 'cchand';
 export const CHANGE_HEADER = 'x-cchand';
+/** The Mini App's session token: in a header, as an address is what tunnels log. */
+export const SESSION_HEADER = 'x-cchand-tg';
 const MAX_BODY = 64 * 1024;
 const COOKIE_MAX_AGE_S = 365 * 24 * 60 * 60;
 
@@ -21,13 +24,39 @@ const STATIC: Readonly<Record<string, { file: string; type: string }>> = {
 
 export const UI_DIR = fileURLToPath(new URL('../../ui/', import.meta.url));
 
-const SECURITY_HEADERS = {
-  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-  'x-content-type-options': 'nosniff',
-  'referrer-policy': 'no-referrer',
-  'cross-origin-opener-policy': 'same-origin',
-  'cross-origin-resource-policy': 'same-origin',
-};
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'";
+
+/** Through the tunnel, Telegram's web client may show the page in its frame; nothing else may frame it. */
+function securityHeaders(viaTunnel: boolean): Record<string, string> {
+  return {
+    'content-security-policy': `${CSP}; frame-ancestors ${viaTunnel ? 'https://web.telegram.org' : "'none'"}`,
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+    'cross-origin-opener-policy': 'same-origin',
+    'cross-origin-resource-policy': 'same-origin',
+  };
+}
+
+/**
+ * What the Mini App may call: what the desktop does with sessions and Claude's sign-in. Not the bot's token, a new
+ * pairing code or the tunnel: from the phone those could only cut the phone off.
+ */
+export const PHONE_ROUTES: ReadonlySet<string> = new Set([
+  'GET /api/me',
+  'GET /api/status',
+  'GET /api/sessions',
+  'POST /api/send',
+  'POST /api/bring-back',
+  'GET /api/job',
+  'GET /api/jobs',
+  'GET /api/pane',
+  'POST /api/reply',
+  'POST /api/claude/login',
+  'POST /api/claude/login/code',
+  'POST /api/claude/login/cancel',
+  'GET /api/telegram',
+  'POST /api/telegram/unpair',
+]);
 
 export interface ApiRequest {
   method: string;
@@ -37,6 +66,8 @@ export interface ApiRequest {
   /** The parsed JSON body; null when there is none. */
   body: unknown;
   device: Device;
+  /** A paired browser on loopback or Tailscale, or the Mini App through the tunnel. */
+  via: 'browser' | 'telegram';
 }
 
 export interface ApiReply {
@@ -57,6 +88,8 @@ export interface WebArgs {
   uiDir?: string;
   /** The host of the tunnel's public address, while there is one. */
   publicHost?: () => string | null;
+  /** The Mini App's sign-in, through the tunnel only. */
+  miniApp?: { signIn(initData: string): Promise<SignIn>; device(token: string): Promise<Device | null> };
 }
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -81,7 +114,7 @@ function cookieToken(header: string | undefined): string | null {
 }
 
 function reply({ res, status, body, headers = {} }: { res: http.ServerResponse; status: number; body: object; headers?: Record<string, string> }): void {
-  res.writeHead(status, { ...SECURITY_HEADERS, 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers });
+  res.writeHead(status, { ...securityHeaders(false), 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers });
   res.end(JSON.stringify(body));
 }
 
@@ -127,7 +160,7 @@ export function cameThroughTunnel({ headers, publicHost }: { headers: http.Incom
   return publicHost !== null && (headers.host ?? '').toLowerCase() === publicHost;
 }
 
-export async function serveWeb({ stateDir, listen, port, routes, nowMs, uiDir = UI_DIR, publicHost = () => null }: WebArgs): Promise<http.Server> {
+export async function serveWeb({ stateDir, listen, port, routes, nowMs, uiDir = UI_DIR, publicHost = () => null, miniApp }: WebArgs): Promise<http.Server> {
   // Pairing reads and writes one file; one at a time, so two guesses cannot both spend the same try.
   let pairingQueue: Promise<unknown> = Promise.resolve();
 
@@ -157,7 +190,7 @@ export async function serveWeb({ stateDir, listen, port, routes, nowMs, uiDir = 
       const file = STATIC[url.pathname];
       if (file === undefined || method !== 'GET') return refuse({ res, status: 404, reason: 'not_found', message: 'no such page' });
       const data = await fs.promises.readFile(path.join(uiDir, file.file));
-      res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': file.type, 'cache-control': 'no-cache' });
+      res.writeHead(200, { ...securityHeaders(viaTunnel), 'content-type': file.type, 'cache-control': 'no-cache' });
       res.end(data);
       return;
     }
@@ -171,14 +204,29 @@ export async function serveWeb({ stateDir, listen, port, routes, nowMs, uiDir = 
       if (viaTunnel) return refuse({ res, status: 403, reason: 'local_only', message: 'pair from the server or over Tailscale; through the tunnel only Telegram signs in' });
       return pair({ req, res });
     }
-    // Through the tunnel a browser's cookie counts for nothing: there only the Mini App signs in, with Telegram.
-    const token = viaTunnel ? null : cookieToken(req.headers.cookie);
-    const device = token === null ? null : await deviceOf({ stateDir, token });
-    if (device === null) return refuse({ res, status: 401, reason: 'not_paired', message: 'pair this browser first' });
-    const route = routes[`${method} ${url.pathname}`];
+    if (method === 'POST' && url.pathname === '/api/miniapp/auth') {
+      if (!viaTunnel || miniApp === undefined) return refuse({ res, status: 404, reason: 'not_found', message: 'the Mini App signs in through the tunnel only' });
+      const body = await readBody(req);
+      const r = await miniApp.signIn(isRecord(body) && typeof body['initData'] === 'string' ? body['initData'] : '');
+      return r.ok ? reply({ res, status: 200, body: { ok: true, token: r.token, routes: [...PHONE_ROUTES] } }) : refuse({ res, status: 403, reason: r.reason, message: r.message });
+    }
+    const key = `${method} ${url.pathname}`;
+    let device: Device | null;
+    if (viaTunnel) {
+      // Through the tunnel a browser's cookie counts for nothing: only the Mini App's session does.
+      const header = req.headers[SESSION_HEADER];
+      device = typeof header === 'string' && miniApp !== undefined ? await miniApp.device(header) : null;
+      if (device === null) return refuse({ res, status: 401, reason: 'not_signed_in', message: 'open cchand from its Telegram bot' });
+      if (!PHONE_ROUTES.has(key)) return refuse({ res, status: 403, reason: 'not_on_phone', message: 'not from the phone: do this on the server’s page' });
+    } else {
+      const token = cookieToken(req.headers.cookie);
+      device = token === null ? null : await deviceOf({ stateDir, token });
+      if (device === null) return refuse({ res, status: 401, reason: 'not_paired', message: 'pair this browser first' });
+    }
+    const route = routes[key];
     if (route === undefined) return refuse({ res, status: 404, reason: 'not_found', message: 'no such call' });
     const body = method === 'GET' ? null : await readBody(req);
-    const r = await route({ method, path: url.pathname, query: url.searchParams, body, device });
+    const r = await route({ method, path: url.pathname, query: url.searchParams, body, device, via: viaTunnel ? 'telegram' : 'browser' });
     reply({ res, status: r.status, body: r.body });
   }
 

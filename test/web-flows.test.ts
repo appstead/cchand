@@ -56,7 +56,7 @@ async function call({ routes, key, body = null, query = '' }: { routes: Routes; 
   const route = routes[key];
   assert.ok(route, key);
   const [method = '', p = ''] = key.split(' ');
-  return route({ method, path: p, query: new URLSearchParams(query), body, device });
+  return route({ method, path: p, query: new URLSearchParams(query), body, device, via: 'browser' });
 }
 
 /** Waits for a job to end. */

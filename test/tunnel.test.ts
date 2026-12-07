@@ -165,7 +165,7 @@ function control() {
   return { applied, control: { apply: (s: ServeSettings) => void applied.push(s), state: () => ({ choice: applied.at(-1)?.tunnel ?? null, url: null, problem: null }) } };
 }
 
-const call = (body: unknown): ApiRequest => ({ method: 'POST', path: '/api/tunnel', query: new URLSearchParams(), body, device: { id: 'd', sha256: 'x', name: 'n', pairedAt: '' } });
+const call = (body: unknown): ApiRequest => ({ method: 'POST', path: '/api/tunnel', query: new URLSearchParams(), body, device: { id: 'd', sha256: 'x', name: 'n', pairedAt: '' }, via: 'browser' });
 
 test('POST /api/tunnel: a choice that can run is saved (0600) and started', async () => {
   const stateDir = tmp('tunnel-state');

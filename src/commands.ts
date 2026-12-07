@@ -15,6 +15,7 @@ import { claudeDir } from './sessions.js';
 import { serveWeb } from './web.js';
 import { TunnelControl, tunnelRoutes } from './web-tunnel.js';
 import { BotControl, telegramRoutes } from './web-telegram.js';
+import { MiniAppSessions } from './web-miniapp.js';
 import { findOnPath } from './tunnel.js';
 import { readServeSettings } from './serve-settings.js';
 import { claudeRunnerFor, webRoutes } from './web-api.js';
@@ -226,7 +227,7 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
       bot.setApp(url);
     },
   });
-  const server = await serveWeb({ stateDir, listen, port, routes: { ...routes, ...telegramRoutes({ stateDir, control: bot, nowMs: Date.now }), ...tunnelRoutes({ stateDir, control: tunnel }) }, nowMs: Date.now, publicHost: () => tunnel.publicHost() });
+  const server = await serveWeb({ stateDir, listen, port, routes: { ...routes, ...telegramRoutes({ stateDir, control: bot, nowMs: Date.now }), ...tunnelRoutes({ stateDir, control: tunnel }) }, nowMs: Date.now, publicHost: () => tunnel.publicHost(), miniApp: new MiniAppSessions({ stateDir, nowMs: Date.now, log }) });
   tunnel.apply(await readServeSettings(stateDir));
   await bot.restart();
   io.out(`cchand UI: http://${shown}:${port}\n`);
