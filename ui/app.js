@@ -120,6 +120,7 @@ const NAV = [
 ];
 
 function layout(active, ...content) {
+  document.body.classList.remove('with-main');
   const links = NAV.map(([href, label]) => el('a', { href, class: href === active ? 'on' : null }, label));
   app.replaceChildren(
     el('div', { class: 'shell' }, el('nav', { class: 'side' }, el('div', { class: 'brand' }, 'cchand'), ...links, el('div', { id: 'status', class: 'status' })), el('section', { class: 'content' }, ...content)),
@@ -130,7 +131,8 @@ function layout(active, ...content) {
 
 function offlineBanner() {
   if (store.laptop === null || store.laptop.connected) return null;
-  return el('div', { class: 'banner' }, 'The laptop is not connected: only sessions on the server are listed. On the laptop run ', el('code', {}, 'npx cchand connect --to <this server>'), '.');
+  const listed = store.laptop.cachedAt ? `its sessions are as it listed them at ${new Date(store.laptop.cachedAt).toLocaleTimeString()}` : 'only sessions on the server are listed';
+  return el('div', { class: 'banner' }, `The laptop is not connected: ${listed}. On the laptop run `, el('code', {}, 'npx cchand connect --to <this server>'), '.');
 }
 
 let sessionsTab = 'all';
@@ -567,6 +569,269 @@ async function settingsView() {
   );
 }
 
+
+// The phone's screens (7-12): the same calls as the desktop, laid out as Telegram shows a Mini App: a bar with the way
+// back, one screen at a time, and one main action at the bottom in place of Telegram's own button.
+const NARROW = window.matchMedia('(max-width: 700px)');
+const phone = () => inTelegram() || NARROW.matches;
+NARROW.addEventListener('change', () => render());
+
+function phoneLayout({ title, sub, back, gear = false, action, body }) {
+  clearInterval(paneTimer);
+  const bar = el(
+    'header',
+    { class: 'pbar' },
+    back ? el('a', { class: 'pback', href: back, 'aria-label': 'Back' }, '‹') : el('span', { class: 'pback' }),
+    el('div', { class: 'ptitle' }, el('div', {}, title), sub ? el('div', { class: 'muted small' }, sub) : null),
+    gear ? el('a', { class: 'pgear', href: '#/settings', 'aria-label': 'Settings' }, '⚙') : el('span', { class: 'pgear' }),
+  );
+  const main = action ? el('button', { class: `pmain ${action.tone ?? ''}`, disabled: action.disabled === true, onclick: action.onclick }, action.label) : null;
+  document.body.classList.toggle('with-main', main !== null);
+  app.replaceChildren(...[el('div', { class: 'phone' }, bar, el('section', { class: 'pbody' }, ...body)), main].filter((n) => n !== null));
+}
+
+function phoneBanner() {
+  const l = store.laptop;
+  if (l === null || l.connected) return null;
+  const since = l.cachedAt ? new Date(l.cachedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null;
+  return el('div', { class: 'pbanner' }, el('span', { class: 'dot warn' }), since ? `Laptop offline since ${since} · its sessions are cached` : 'Laptop not connected: run npx cchand connect on it');
+}
+
+function phoneCard(row) {
+  const go = row.where === 'server' ? `#/session/${row.id}` : row.state === 'handed' || !can('POST /api/send') ? null : `#/send/${row.id}`;
+  return el(
+    go ? 'a' : 'div',
+    { class: `pcard ${row.state === 'waiting' ? 'waiting' : ''}`, href: go },
+    el(
+      'div',
+      { class: 'pcard-main' },
+      el('div', { class: 'title' }, row.project ?? short(row.id)),
+      el('div', { class: 'muted small' }, `${short(row.id)} · ${row.where === 'server' ? 'server' : 'laptop'} · ${ago(row.updatedAt)}`),
+      row.question ? el('div', { class: 'question' }, row.question) : null,
+      el('span', { class: `badge ${row.state}` }, row.state === 'handed' ? `on ${row.handedTo ?? 'a server'}` : (STATE_LABEL[row.state] ?? row.state)),
+    ),
+    go ? el('span', { class: 'chev' }, '›') : null,
+  );
+}
+
+function phoneSessions() {
+  const rows = (store.sessions ?? []).filter((r) => sessionsTab === 'all' || r.where === sessionsTab);
+  const tabs = el('div', { class: 'seg' }, ...['all', 'laptop', 'server'].map((t) => el('button', { class: t === sessionsTab ? 'on' : '', onclick: () => ((sessionsTab = t), render()) }, t[0].toUpperCase() + t.slice(1))));
+  const list = store.sessions === null ? [el('p', { class: 'muted' }, 'Loading…')] : rows.length === 0 ? [el('p', { class: 'muted' }, 'No sessions here.')] : rows.map(phoneCard);
+  const sendable = (store.sessions ?? []).filter((r) => r.where === 'laptop' && r.state === 'idle');
+  phoneLayout({
+    title: 'cchand',
+    sub: store.status ? (store.status.claude.ready ? 'server ready' : 'server: Claude not signed in') : null,
+    gear: true,
+    body: [tabs, phoneBanner(), ...list],
+    action: can('POST /api/send') ? { label: 'Send a session…', disabled: sendable.length === 0, onclick: () => (location.hash = '#/send') } : null,
+  });
+}
+
+function phonePick() {
+  const sendable = (store.sessions ?? []).filter((r) => r.where === 'laptop' && r.state === 'idle');
+  phoneLayout({
+    title: 'Send a session',
+    sub: 'from the laptop to the server',
+    back: '#/sessions',
+    body: [phoneBanner(), sendable.length === 0 ? el('p', { class: 'muted' }, 'No session on the laptop can go now: an active one waits until Claude stops writing it.') : null, ...sendable.map(phoneCard)],
+  });
+}
+
+function phoneCheck(ok, title, detail) {
+  const mark = ok === true ? ['ok', '✓'] : ok === false ? ['bad', '✕'] : ['info', 'i'];
+  return el('div', { class: 'pcheck' }, el('span', { class: `mark ${mark[0]}` }, mark[1]), el('div', {}, el('div', { class: 'title' }, title), detail ? el('div', { class: 'muted small' }, detail) : null));
+}
+
+/** Runs a job on this screen and shows its steps (2b), then how it ended. */
+function phoneJob(kind, row) {
+  return async () => {
+    const box = el('div');
+    const r = await api('POST', kind === 'send' ? '/api/send' : '/api/bring-back', { id: row.id });
+    if (!r.json.ok && r.json.job === undefined) return void document.querySelector('.pbody')?.append(el('p', { class: 'error' }, r.json.message));
+    phoneLayout({ title: kind === 'send' ? 'Sending' : 'Bringing back', sub: row.project ?? short(row.id), body: [box] });
+    await follow(r.json.job, row, { box, close: () => (location.hash = kind === 'send' ? `#/session/${row.id}` : '#/sessions') });
+  };
+}
+
+function phoneSend(id) {
+  const row = (store.sessions ?? []).find((r) => r.id === id && r.where === 'laptop');
+  if (!row) return phoneLayout({ title: 'Send', back: '#/sessions', body: [el('p', { class: 'muted' }, 'This session is not on the laptop’s list now.')] });
+  const ready = store.status?.claude.ready === true;
+  const connected = store.laptop?.connected === true;
+  const idle = row.state === 'idle';
+  const blocker = !connected ? 'Laptop not connected' : !idle ? 'Claude is writing it' : !ready ? 'Sign in Claude on the server first' : null;
+  phoneLayout({
+    title: 'Send to the server',
+    sub: row.project ?? short(row.id),
+    back: '#/sessions',
+    body: [
+      phoneCheck(idle, idle ? 'Session is not active' : 'Claude is writing it', `last write ${ago(row.updatedAt)}`),
+      phoneCheck(connected, connected ? 'Laptop connected' : 'Laptop not connected', connected ? null : 'run npx cchand connect on it'),
+      phoneCheck(ready, ready ? 'Server ready' : 'Server not ready', ready ? 'Claude signed in' : 'Settings → Manage account'),
+      phoneCheck(null, 'Unsaved work and secrets', 'checked as it goes: unsaved work as a WIP commit; a credential stops it, named by file and kind'),
+      phoneCheck(null, 'Settings', 'by an allowlist: no credentials, MCP tokens or .env'),
+      el('p', { class: 'muted small' }, 'Goes: the transcript, the repository as a git bundle, CLAUDE.md, skills, agents, commands and hooks. You get a message here when it asks something.'),
+    ],
+    action: { label: blocker ?? 'Send', disabled: blocker !== null, onclick: phoneJob('send', row) },
+  });
+}
+
+function phoneBringBack(id) {
+  const row = (store.sessions ?? []).find((r) => r.id === id && r.where === 'server');
+  if (!row) return phoneLayout({ title: 'Bring back', back: '#/sessions', body: [el('p', { class: 'muted' }, 'This session does not run on the server.')] });
+  const connected = store.laptop?.connected === true;
+  const changed = el('div', { class: 'pcard static' }, el('div', { class: 'title' }, 'Changed on the server'), el('p', { class: 'muted small' }, 'Loading…'));
+  const status = { A: 'A', M: 'M', D: 'D', T: 'M', '?': 'A' };
+  void api('GET', `/api/changes?id=${encodeURIComponent(id)}`).then((r) => {
+    if (!r.json.ok) return void changed.lastChild.replaceWith(el('p', { class: 'muted small' }, r.json.message));
+    const c = r.json.changes;
+    if (c === null) return void changed.lastChild.replaceWith(el('p', { class: 'muted small' }, 'cchand has no record of the commit it arrived at, so it cannot say.'));
+    changed.replaceChildren(
+      el('div', { class: 'title' }, 'Changed on the server'),
+      el('div', { class: 'muted small' }, `${c.total} files · +${c.added} −${c.removed} · ${c.commits} commits`),
+      el('ul', { class: 'files' }, ...c.files.map((f) => el('li', {}, el('span', { class: `fs ${status[f.status]}` }, status[f.status]), el('span', { class: 'mono' }, f.path)))),
+      c.total > c.files.length ? el('div', { class: 'muted small' }, `and ${c.total - c.files.length} more`) : null,
+    );
+  });
+  phoneLayout({
+    title: 'Bring back',
+    sub: row.project ?? short(row.id),
+    back: `#/session/${id}`,
+    body: [
+      changed,
+      phoneCheck(connected, connected ? 'Laptop connected' : 'Laptop not connected', connected ? null : 'run npx cchand connect on it'),
+      phoneCheck(row.state !== 'running', row.state === 'running' ? 'Claude is writing it' : 'Claude is not writing it', row.state === 'running' ? 'let it finish first' : null),
+      phoneCheck(null, 'If the laptop copy changed too', 'both are kept: the laptop’s as it is, the server’s goes on as a new session'),
+      el('p', { class: 'muted small' }, 'The code comes as the branch handoff/<id>; your checkout is untouched. Your old transcript is kept as a backup.'),
+    ],
+    action: { label: connected ? 'Bring back' : 'Laptop not connected', disabled: !connected || !can('POST /api/bring-back'), onclick: phoneJob('bring-back', row) },
+  });
+}
+
+function phoneSession(id) {
+  const row = (store.sessions ?? []).find((r) => r.id === id);
+  const chat = el('div', { class: 'chat' }, el('p', { class: 'muted' }, 'Loading…'));
+  const pane = el('pre', { class: 'pane', hidden: true });
+  const input = el('input', { class: 'wide', placeholder: 'Type a reply…', maxlength: '4000', autocomplete: 'off' });
+  const error = el('p', { class: 'error', role: 'alert' });
+  let terminal = false;
+  const waiting = row?.state === 'waiting';
+  async function load() {
+    if (terminal) {
+      const r = await api('GET', `/api/pane?id=${encodeURIComponent(id)}`);
+      pane.textContent = r.json.ok ? (r.json.running ? r.json.tail : '(Claude does not run in tmux for this session)') : r.json.message;
+      pane.scrollTop = pane.scrollHeight;
+      return;
+    }
+    const r = await api('GET', `/api/transcript?id=${encodeURIComponent(id)}`);
+    if (!r.json.ok) return void chat.replaceChildren(el('p', { class: 'muted' }, r.json.message));
+    const said = r.json.said;
+    chat.replaceChildren(...said.map((m, i) => el('div', { class: `said ${m.who} ${waiting && i === said.length - 1 && m.who === 'claude' ? 'asks' : ''}` }, el('div', { class: 'who' }, m.who === 'you' ? 'You' : 'Claude'), el('div', {}, m.text))));
+    if (said.length === 0) chat.append(el('p', { class: 'muted' }, 'Nothing said yet.'));
+    chat.scrollTop = chat.scrollHeight;
+  }
+  const reply = async () => {
+    error.textContent = '';
+    if (input.value.trim() === '') return void input.focus();
+    const r = await api('POST', '/api/reply', { id, text: input.value });
+    if (!r.json.ok) return void (error.textContent = r.json.message);
+    input.value = '';
+    await load();
+  };
+  let stopArmed = false;
+  const stop = el(
+    'button',
+    {
+      class: 'link bad',
+      onclick: async () => {
+        if (!stopArmed) return void ((stopArmed = true), (stop.textContent = 'Tap again to stop Claude here'));
+        const r = await api('POST', '/api/stop', { id });
+        if (!r.json.ok) return void (error.textContent = r.json.message);
+        await reload();
+        render();
+      },
+    },
+    'Stop session',
+  );
+  phoneLayout({
+    title: row?.project ?? short(id),
+    sub: `${short(id)} · server · tmux cchand-${short(id)}`,
+    back: '#/sessions',
+    body: [
+      row ? el('span', { class: `badge ${row.state}` }, STATE_LABEL[row.state] ?? row.state) : null,
+      chat,
+      pane,
+      el('button', { class: 'link', onclick: () => ((terminal = !terminal), (pane.hidden = !terminal), (chat.hidden = terminal), void load()) }, 'Terminal / conversation'),
+      el('div', { class: `asks ${waiting ? 'on' : ''}` }, waiting ? el('div', { class: 'who' }, 'Claude asks') : null, row?.question ? el('p', {}, row.question) : null, el('form', { onsubmit: (e) => (e.preventDefault(), void reply()) }, input)),
+      error,
+      el('hr'),
+      can('POST /api/bring-back') ? el('a', { class: 'link', href: `#/bring-back/${id}` }, 'Bring back to laptop') : null,
+      el('div', { class: 'muted small' }, 'Stop and send it to the laptop when it is online'),
+      can('POST /api/stop') && row?.state !== 'stopped' ? stop : null,
+    ],
+    action: can('POST /api/reply') ? { label: 'Send reply', onclick: () => void reply() } : null,
+  });
+  void load();
+  paneTimer = setInterval(() => void load(), 3000);
+}
+
+function phoneSwitch(t) {
+  return el(
+    'div',
+    { class: 'pcard static' },
+    ...NOTICES.map(([key, label]) =>
+      el(
+        'label',
+        { class: 'switchrow' },
+        el('span', {}, label),
+        el('input', {
+          type: 'checkbox',
+          class: 'switch',
+          checked: t.notify?.[key] === true,
+          disabled: !can('POST /api/telegram/notify'),
+          onchange: async (e) => {
+            const r = await api('POST', '/api/telegram/notify', { notify: { [key]: e.target.checked } });
+            if (!r.json.ok) e.target.checked = !e.target.checked;
+          },
+        }),
+      ),
+    ),
+  );
+}
+
+async function phoneSettings() {
+  phoneLayout({ title: 'Settings', back: '#/sessions', body: [el('p', { class: 'muted' }, 'Loading…')] });
+  const [tg, me] = await Promise.all([api('GET', '/api/telegram'), api('GET', '/api/me')]);
+  const s = store.status;
+  const login = s?.claude.login;
+  const claude = s === null ? 'checking…' : s.claude.claude === null ? 'claude is not installed' : login.state === 'signed-in' ? 'Claude signed in' : login.state === 'expired' ? 'Claude’s login expired' : 'Claude not signed in';
+  const t = tg.json.ok ? tg.json : null;
+  const body = [
+    el('h3', {}, 'Server'),
+    el('div', { class: 'pcard static' }, el('div', { class: 'title' }, el('span', { class: `dot ${s?.claude.ready ? 'ok' : 'warn'}` }), 'This server · online'), el('div', { class: 'muted small' }, claude), can('POST /api/claude/login') ? el('a', { class: 'link', href: '#/claude' }, 'Manage account ›') : null),
+    el('h3', {}, 'Laptop'),
+    el('div', { class: 'pcard static' }, el('div', { class: 'title' }, el('span', { class: `dot ${s?.laptop.connected ? 'ok' : 'off'}` }), s?.laptop.connected ? 'Laptop · connected' : 'Laptop · offline'), s?.laptop.connected ? null : el('div', { class: 'muted small' }, 'Connect with ', el('code', {}, 'npx cchand connect'), ' on the laptop')),
+  ];
+  if (t?.paired) body.push(el('h3', {}, 'Notify me in this chat'), phoneSwitch(t));
+  if (me.json.via === 'telegram') {
+    const unpair = el('button', { class: 'link bad', onclick: async () => {
+      if (unpair.dataset.armed !== '1') return void ((unpair.dataset.armed = '1'), (unpair.textContent = 'Tap again: this app closes for you until you pair again'));
+      await api('POST', '/api/telegram/unpair');
+      telegramScreen('Unpaired: the bot answers no one now.');
+    } }, 'Unpair ›');
+    body.push(el('h3', {}, 'Pairing'), el('div', { class: 'pcard static' }, el('div', { class: 'title' }, `Paired with ${me.json.device?.name ?? 'this Telegram account'}`), el('div', { class: 'muted small' }, 'Only you can open this app.'), can('POST /api/telegram/unpair') ? unpair : null));
+  } else {
+    const [tunnel] = await Promise.all([api('GET', '/api/tunnel')]);
+    body.push(el('h3', {}, 'Telegram'), telegramCard(t ?? { bot: { set: false } }), tunnel.json.ok ? tunnelCard(tunnel.json) : null);
+  }
+  phoneLayout({ title: 'Settings', back: '#/sessions', body, action: { label: 'Done', onclick: () => (location.hash = '#/sessions') } });
+}
+
+function phoneClaude() {
+  phoneLayout({ title: 'Claude login', sub: 'on the server', back: '#/settings', body: [claudeCard()] });
+}
+
 function pairingScreen() {
   clearInterval(store.timer);
   const input = el('input', { id: 'code', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', placeholder: 'ABCD-EFGH', maxlength: '16' });
@@ -597,17 +862,33 @@ function pairingScreen() {
 function render() {
   clearInterval(paneTimer);
   for (const open of document.querySelectorAll('.backdrop')) open.remove();
+  document.body.classList.toggle('phone-mode', phone());
   const hash = location.hash || '#/sessions';
-  const session = /^#\/session\/([0-9a-f-]{36})$/.exec(hash);
-  if (session) return sessionView(session[1]);
+  const [, page, id] = /^#\/(session|send|bring-back)\/([0-9a-f-]{36})$/.exec(hash) ?? [];
+  const row = (store.sessions ?? []).find((r) => r.id === id);
+  if (phone()) {
+    if (page === 'session') return phoneSession(id);
+    if (page === 'send') return phoneSend(id);
+    if (page === 'bring-back') return phoneBringBack(id);
+    if (hash === '#/send') return phonePick();
+    if (hash === '#/settings') return void phoneSettings();
+    if (hash === '#/claude') return phoneClaude();
+    return phoneSessions();
+  }
+  if (page === 'session') return sessionView(id);
   if (hash === '#/server') return serverView();
-  if (hash === '#/settings') return void settingsView();
-  return sessionsView();
+  if (hash === '#/settings' || hash === '#/claude') return void settingsView();
+  sessionsView();
+  // The phone's pages for a send or a bring-back are the desktop's dialogs.
+  if (page === 'send' && row) sendDialog(row);
+  if (page === 'bring-back' && row) bringBackDialog(row);
 }
 
 async function reload() {
   await Promise.all([refreshSessions(), refreshStatus()]);
-  if (!document.querySelector('.backdrop') && !location.hash.startsWith('#/settings') && !location.hash.startsWith('#/session/')) render();
+  // Only the lists are drawn again: a page with something typed or a job going is left as it is.
+  const lists = ['', '#/sessions', '#/server', '#/send'];
+  if (!document.querySelector('.backdrop') && lists.includes(location.hash)) render();
 }
 
 async function start0() {

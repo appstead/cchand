@@ -165,7 +165,7 @@ test('saidOf: what you wrote and what Claude answered, as text; tools, thinking,
   assert.match(saidOf(line({ type: 'user', message: { content: 'the key is AKIAABCDEFGHIJKLMNOP' } }))?.text ?? '', /^\(hidden/);
 });
 
-test('GET /api/transcript and POST /api/stop: only for a session that runs here', async () => {
+test('GET /api/transcript, GET /api/changes and POST /api/stop: only for a session that runs here', async () => {
   const home = serverWith({ id: B, mtimeMs: OLD });
   const t = path.join(serverPaths(home).claude, 'projects', serverPaths(home).workOf(B).replace(/[^A-Za-z0-9]/g, '-'), `${B}.jsonl`);
   for (let i = 0; i < TAIL_MESSAGES + 5; i++) fs.appendFileSync(t, `${JSON.stringify({ type: i % 2 ? 'assistant' : 'user', message: { content: `m${i}` } })}\n`);
@@ -182,6 +182,8 @@ test('GET /api/transcript and POST /api/stop: only for a session that runs here'
   assert.equal(said.at(-1)?.text, `m${TAIL_MESSAGES + 4}`);
   assert.equal((await call('GET /api/transcript', { query: `id=${A}` })).status, 404);
   assert.equal((await call('GET /api/transcript', { query: 'id=../../etc' })).status, 404);
+  assert.deepEqual((await call('GET /api/changes', { query: `id=${B}` })).body, { ok: true, changes: null }, 'no record of where it arrived: nothing to compare');
+  assert.equal((await call('GET /api/changes', { query: `id=${A}` })).status, 404);
   assert.equal((await call('POST /api/stop', { body: { id: A } })).status, 404);
   assert.equal((await call('POST /api/stop', { body: { id: B } })).status, 200);
   assert.deepEqual(tmux, [['kill-session', '-t', `=cchand-${B}`]]);

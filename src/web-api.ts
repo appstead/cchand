@@ -126,8 +126,9 @@ export function webRoutes(ctx: WebContext): Routes {
 
     'GET /api/changes': async ({ query }) => {
       const id = await hereId(query.get('id'));
-      const changes = id === null ? null : await serverChanges({ home: ctx.home, id });
-      return changes === null ? notHere : { status: 200, body: { ok: true, changes } };
+      if (id === null) return notHere;
+      // null: no record of the commit it arrived at, so nothing to compare with.
+      return { status: 200, body: { ok: true, changes: await serverChanges({ home: ctx.home, id }) } };
     },
 
     'POST /api/stop': async ({ body }) => {
