@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMMANDS, parseArgs } from './cli-args.js';
-import { acceptCommand, connect, pair, pull, push, realIo, releaseCommand, serve } from './commands.js';
+import { acceptCommand, connect, pair, pull, push, realIo, releaseCommand, serve, telegram } from './commands.js';
 import { handleHook } from './hook.js';
 import { formatSessions } from './ls.js';
 import { claudeDir, listSessions } from './sessions.js';
@@ -82,6 +82,7 @@ async function main(argv: readonly string[]): Promise<number> {
       if (parsed.command === 'connect') return connect(parsed.args, io());
       if (parsed.command === 'serve') return serve(parsed.args, io());
       if (parsed.command === 'pair') return pair(parsed.args, io());
+      if (parsed.command === 'telegram') return telegram(parsed.args, io());
       process.stderr.write(`cchand ${parsed.command}: not implemented yet\n`);
       return 2;
     case 'error':

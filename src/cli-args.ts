@@ -1,6 +1,6 @@
 // What the command line asks for. The arguments are narrowed here once; nothing after this reads `argv`.
 
-export const COMMANDS = ['push', 'pull', 'ls', 'init', 'login', 'connect', 'hook', 'accept', 'release', 'serve', 'pair'] as const;
+export const COMMANDS = ['push', 'pull', 'ls', 'init', 'login', 'connect', 'hook', 'accept', 'release', 'serve', 'pair', 'telegram'] as const;
 
 export type Command = (typeof COMMANDS)[number];
 

@@ -5,6 +5,7 @@ import { exec, type Runner } from './exec.js';
 import { laptopList } from './laptop-link.js';
 import { checkReadiness, type Readiness } from './readiness.js';
 import { parseSessionId, type SessionId } from './session-id.js';
+import { botStatus, clearBotToken, setBotToken } from './telegram-token.js';
 import { paneTail, typeReply } from './tmux.js';
 import { BRING_BACK_STEPS, bringBackWork, SEND_STEPS, sendWork } from './web-flows.js';
 import { Jobs } from './web-jobs.js';
@@ -121,6 +122,19 @@ export function webRoutes(ctx: WebContext): Routes {
       if (id === null) return notHere;
       const r = await typeReply({ runner: ctx.runner, id, text: typeof rec['text'] === 'string' ? rec['text'] : '' });
       return r.ok ? { status: 200, body: { ok: true } } : { status: r.reason === 'bad_text' ? 400 : 409, body: r };
+    },
+
+    'GET /api/telegram': async () => ({ status: 200, body: { ok: true, bot: await botStatus(serverPaths(ctx.home).state) } }),
+
+    'POST /api/telegram/token': async ({ body }) => {
+      const token = typeof body === 'object' && body !== null && 'token' in body && typeof body.token === 'string' ? body.token : '';
+      const r = await setBotToken({ stateDir: serverPaths(ctx.home).state, token });
+      return r.ok ? { status: 200, body: { ok: true, bot: { set: true, botId: r.botId } } } : { status: 400, body: r };
+    },
+
+    'POST /api/telegram/token/clear': async () => {
+      await clearBotToken(serverPaths(ctx.home).state);
+      return { status: 200, body: { ok: true, bot: { set: false } } };
     },
 
     'GET /api/job': async ({ query }) => {

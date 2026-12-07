@@ -16,6 +16,7 @@ import { serveWeb } from './web.js';
 import { claudeRunnerFor, webRoutes } from './web-api.js';
 import { laptopSocket } from './laptop-link.js';
 import { createPairing, PAIRING_TTL_MS } from './web-auth.js';
+import { botStatus, clearBotToken, setBotToken } from './telegram-token.js';
 
 export interface Io {
   out(text: string): void;
@@ -24,6 +25,8 @@ export interface Io {
   env: Readonly<Record<string, string | undefined>>;
   home: string;
   cli: { node: string; script: string };
+  /** One line the user types without it showing (from a terminal), or the first line of piped input; null on Ctrl-C. */
+  readSecret: (prompt: string) => Promise<string | null>;
 }
 
 type Flags = { positional: string[]; options: Map<string, string | true> };
@@ -228,6 +231,72 @@ export async function pair(args: readonly string[], io: Io): Promise<number> {
   return 0;
 }
 
+/**
+ * `cchand telegram` says whether a bot token is stored; `cchand telegram token` stores one, read without echo, never
+ * from the command line (where `ps` and the shell's history would keep it); `--clear` removes it.
+ */
+export async function telegram(args: readonly string[], io: Io): Promise<number> {
+  const flags = parseFlags(args, { '--clear': 'flag' });
+  if (typeof flags === 'string') return (io.err(`${flags}\n`), 2);
+  const stateDir = stateOf(io);
+  const [sub, ...rest] = flags.positional;
+  if (sub === undefined && !flags.options.has('--clear')) {
+    const s = await botStatus(stateDir);
+    io.out(s.set ? `Telegram bot: ${s.botId} (token stored)\n` : 'Telegram bot: no token stored. Add one: cchand telegram token\n');
+    return 0;
+  }
+  if (sub !== 'token' || rest.length > 0) return (io.err('usage: cchand telegram [token [--clear]]   (the token is read from the terminal or stdin, never an argument)\n'), 2);
+  if (flags.options.has('--clear')) {
+    await clearBotToken(stateDir);
+    io.out('Telegram bot token removed.\n');
+    return 0;
+  }
+  const typed = await io.readSecret('Bot token from BotFather (not shown): ');
+  if (typed === null) return (io.err('nothing stored\n'), 1);
+  const r = await setBotToken({ stateDir, token: typed });
+  if (!r.ok) return (io.err(`${r.message}\n`), 1);
+  io.out(`Stored the token of bot ${r.botId}.\n`);
+  return 0;
+}
+
+/** Reads a line from a terminal with echo off, or the first line of piped input. */
+async function readSecretLine(prompt: string): Promise<string | null> {
+  const input = process.stdin;
+  if (!input.isTTY) {
+    let text = '';
+    for await (const chunk of input) {
+      text += String(chunk);
+      if (text.includes('\n') || text.length > 4096) break;
+    }
+    return text.split('\n')[0] ?? '';
+  }
+  process.stderr.write(prompt);
+  input.setRawMode(true);
+  input.resume();
+  try {
+    return await new Promise<string | null>((resolve) => {
+      let line = '';
+      const onData = (data: Buffer): void => {
+        for (const ch of data.toString('utf8')) {
+          if (ch === '\u0003') return finish(null);
+          if (ch === '\r' || ch === '\n') return finish(line);
+          if (ch === '\u007f' || ch === '\b') line = line.slice(0, -1);
+          else if (line.length < 4096) line += ch;
+        }
+      };
+      const finish = (value: string | null): void => {
+        input.off('data', onData);
+        resolve(value);
+      };
+      input.on('data', onData);
+    });
+  } finally {
+    input.setRawMode(false);
+    input.pause();
+    process.stderr.write('\n');
+  }
+}
+
 export const realIo = (cli: { node: string; script: string }): Io => ({
   out: (t) => process.stdout.write(t),
   err: (t) => process.stderr.write(t),
@@ -235,4 +304,5 @@ export const realIo = (cli: { node: string; script: string }): Io => ({
   env: process.env,
   home: os.homedir(),
   cli,
+  readSecret: readSecretLine,
 });
