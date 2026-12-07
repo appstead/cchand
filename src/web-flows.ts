@@ -7,7 +7,7 @@ import type { Readiness } from './readiness.js';
 import { accept, release, releaseDone } from './server.js';
 import { serverPaths } from './server-paths.js';
 import type { SessionId } from './session-id.js';
-import { stopTmux } from './tmux.js';
+import { acceptTrust, stopTmux } from './tmux.js';
 import { readTransfer } from './transfer.js';
 import type { JobWork } from './web-jobs.js';
 
@@ -19,6 +19,7 @@ export interface FlowContext {
   cli: { node: string; script: string };
   ready: () => Promise<Readiness>;
   nowMs: () => number;
+  pause: (ms: number) => Promise<void>;
 }
 
 const exists = (p: string): Promise<boolean> => fs.promises.access(p).then(
@@ -58,6 +59,7 @@ export function sendWork({ ctx, id }: { ctx: FlowContext; id: SessionId }): JobW
       await fs.promises.rm(incoming, { recursive: true, force: true });
       return accepted;
     }
+    const trust = await acceptTrust({ runner: ctx.runner, id, worktree: paths.workOf(id), pause: ctx.pause });
 
     step('confirm');
     const confirmed = await confirmHandoff({ socket: ctx.laptopSocket, id, transcriptSha256: read.manifest.transcriptSha256 });
@@ -69,7 +71,7 @@ export function sendWork({ ctx, id }: { ctx: FlowContext; id: SessionId }): JobW
       const message = confirmed.reason === 'changed_here' ? 'the session was written on the laptop while it was being sent; it stays there, nothing runs here' : `the laptop did not confirm (${confirmed.message}); the session stays there, nothing runs here`;
       return { ok: false, reason: confirmed.reason, message };
     }
-    return { ok: true, result: { cwd: accepted.cwd, tmux: accepted.tmux, attach: accepted.attach } };
+    return { ok: true, result: { cwd: accepted.cwd, tmux: accepted.tmux, attach: accepted.attach, trust } };
   };
 }
 

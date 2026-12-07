@@ -45,3 +45,36 @@ export async function startInTmux({ runner, id, cwd, env = {} }: StartArgs): Pro
   if (started.code !== 0) return { ok: false, reason: 'failed', message: `tmux could not start it: ${started.stderr.trim().slice(0, MAX_MESSAGE) || `exit ${started.code}`}` };
   return { ok: true, name };
 }
+
+export type TrustOutcome = 'accepted' | 'no_prompt' | 'unrecognized' | 'ended';
+
+const TRUST_YES = 'Yes, I trust this folder';
+
+/**
+ * Answers Claude's "Do you trust this folder?" for a session cchand itself started in its `worktree`, of the user's own
+ * repository. Only that prompt, naming a folder in that worktree, is answered; anything else is left for the user.
+ * Each new worktree asks: trusting the folder above them does not carry over (spike on claude 2.1.337).
+ */
+export async function acceptTrust({ runner, id, worktree, pause, tries = 20 }: { runner: Runner; id: SessionId; worktree: string; pause: (ms: number) => Promise<void>; tries?: number }): Promise<TrustOutcome> {
+  const target = `=${tmuxName(id)}:`;
+  const look = async (): Promise<string | null> => {
+    const r = await runner.run('tmux', ['capture-pane', '-p', '-J', '-t', target]);
+    return r.code === 0 ? r.stdout : null;
+  };
+  for (let i = 0; i < tries; i++) {
+    await pause(500);
+    const pane = await look();
+    if (pane === null) return 'ended';
+    if (!pane.includes(TRUST_YES)) continue;
+    if (!pane.includes('Accessing workspace:') || !pane.split('\n').some((l) => l.trim() === worktree || l.trim().startsWith(`${worktree}/`))) return 'unrecognized';
+    // The cursor starts on "No, exit": one step down, checked, then Enter.
+    await runner.run('tmux', ['send-keys', '-t', target, 'Down']);
+    await pause(300);
+    const moved = await look();
+    if (moved === null) return 'ended';
+    if (!moved.split('\n').some((l) => /^\s*❯\s*Yes, I trust this folder\s*$/.test(l))) return 'unrecognized';
+    await runner.run('tmux', ['send-keys', '-t', target, 'Enter']);
+    return 'accepted';
+  }
+  return 'no_prompt';
+}

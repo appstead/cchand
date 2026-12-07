@@ -45,7 +45,7 @@ export function webRoutes(ctx: WebContext): Routes {
   };
 
   const jobs = new Jobs({ nowMs: ctx.nowMs, log: ctx.log });
-  const flow = { home: ctx.home, runner: ctx.runner, laptopSocket: ctx.laptopSocket, cli: ctx.cli, ready, nowMs: ctx.nowMs };
+  const flow = { home: ctx.home, runner: ctx.runner, laptopSocket: ctx.laptopSocket, cli: ctx.cli, ready, nowMs: ctx.nowMs, pause: ctx.pause };
 
   /** Starts a send or a bring-back of the session the body names; one job per session at a time. */
   const move = async ({ kind, body }: { kind: 'send' | 'bring-back'; body: unknown }): Promise<ApiReply> => {

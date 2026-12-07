@@ -27,7 +27,7 @@ function server(): { home: string; bin: string } {
   const bin = tmp('server-bin');
   const script = (name: string, body: string): void => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   script('claude', `case "$1" in --version) echo "2.1.337 (Claude Code)";; auth) echo '{"loggedIn":true,"loginExpiresAt":null}';; esac`);
-  script('tmux', `echo "$*" >> "$HOME/tmux.log"\ncase "$1" in has-session) exit 1;; esac`);
+  script('tmux', `echo "$*" >> "$HOME/tmux.log"\ncase "$1" in has-session|capture-pane) exit 1;; esac`);
   return { home, bin };
 }
 

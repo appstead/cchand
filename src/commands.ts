@@ -8,6 +8,8 @@ import { handoffsIn, isHost, readHandoff } from './handoff.js';
 import { pullSession, pushSession, type Failure } from './laptop.js';
 import { shellQuote, sshRemote } from './remote.js';
 import { accept, release, releaseDone } from './server.js';
+import { serverPaths } from './server-paths.js';
+import { acceptTrust } from './tmux.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 import { claudeDir } from './sessions.js';
 import { serveWeb } from './web.js';
@@ -153,6 +155,8 @@ export async function connect(args: readonly string[], io: Io): Promise<number> 
   return 0;
 }
 
+const realPause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
 const answer = (io: Io, value: object, ok: boolean): number => (io.out(`${JSON.stringify(value)}\n`), ok ? 0 : 1);
 
 export async function acceptCommand(args: readonly string[], io: Io): Promise<number> {
@@ -161,7 +165,9 @@ export async function acceptCommand(args: readonly string[], io: Io): Promise<nu
   const id = sessionArg(flags, io, { required: true });
   if (id === 'bad' || id === null) return 2;
   const r = await accept({ home: io.home, id, cli: io.cli, runner: localRunner });
-  return answer(io, r, r.ok);
+  if (!r.ok) return answer(io, r, false);
+  const trust = await acceptTrust({ runner: localRunner, id, worktree: serverPaths(io.home).workOf(id), pause: realPause });
+  return answer(io, { ...r, trust }, true);
 }
 
 export async function releaseCommand(args: readonly string[], io: Io): Promise<number> {
@@ -200,7 +206,7 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
   if (flags.positional.length > 0 || typeof listen !== 'string' || !isPrivateListen(listen)) return (io.err('--listen takes 127.0.0.1, ::1 or a Tailscale address; the UI never listens publicly\n'), 2);
   if (!(port >= 1 && port <= 65535)) return (io.err('--port takes a number from 1 to 65535\n'), 2);
   const stateDir = stateOf(io);
-  const routes = webRoutes({ home: io.home, runner: localRunner, claudeRunner: claudeRunnerFor(io.home), laptopSocket: laptopSocket(stateDir), cli: io.cli, nowMs: Date.now, log: (line) => io.err(`${line}\n`), pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) });
+  const routes = webRoutes({ home: io.home, runner: localRunner, claudeRunner: claudeRunnerFor(io.home), laptopSocket: laptopSocket(stateDir), cli: io.cli, nowMs: Date.now, log: (line) => io.err(`${line}\n`), pause: realPause });
   const server = await serveWeb({ stateDir, listen, port, routes, nowMs: Date.now });
   const shown = listen.includes(':') ? `[${listen}]` : listen;
   io.out(`cchand UI: http://${shown}:${port}\n`);

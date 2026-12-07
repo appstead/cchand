@@ -85,6 +85,7 @@ test('send: the session runs on the server, and only then is it recorded as away
     const job = await send(s.routes);
     assert.equal(job.state, 'done', JSON.stringify(job.failure));
     assert.deepEqual(job.steps.map((x) => x.state), ['done', 'done', 'done', 'done']);
+    assert.equal(job.result?.['trust'], 'no_prompt');
     const cwd = String(job.result?.['cwd']);
     assert.equal(fs.readFileSync(path.join(cwd, 'wip.txt'), 'utf8'), 'unsaved\n');
     assert.ok(s.tmux.some((a) => a[0] === 'new-session'));
