@@ -95,6 +95,15 @@ ssh myserver 'command -v cchand claude node git tmux'
 Five paths, one per line. A missing line means that program is not on the non-interactive PATH: fix that before
 going on.
 
+Give git on the server your name, so the commits Claude makes there are yours (without it they fail, or Claude
+makes them under a name of its own):
+
+```sh
+ssh myserver 'git config --global user.name "Your Name" && git config --global user.email "you@example.com"'
+```
+
+Use the same name and email as on the laptop (`git config user.name`, `git config user.email` in your project).
+
 ## 3. Sign Claude in on the server
 
 cchand runs Claude on the server with a folder of its own, `~/.cchand/claude`, so it never touches the server's own
@@ -441,6 +450,7 @@ Logs:
 | You see | Why, and what to do |
 |---------|---------------------|
 | `session … is being written: close claude first` | Claude wrote it in the last two minutes. Close it on the laptop and wait. |
+| Bring back: `claude is writing the session right now` | Claude on the server wrote to it in the last two minutes (the dialog says **Claude is writing it**). Wait, then press it again. |
 | `… is not in a git repository` / no commits / detached HEAD | Only sessions of a git repository with a commit, on a branch, can go. `git init && git commit`, or `git switch <branch>`. |
 | The send stops on credentials, naming a file | Remove the credential from the uncommitted work (or move it to an ignored `.env`), then send again. |
 | `… cannot take a session yet` / **Claude not signed in** | Sign in on the server (part 3 or the UI's Claude login). |
@@ -454,6 +464,7 @@ Logs:
 | Mini App: **the bot is not paired with you** | Pair from the browser's Settings (part 10.4). |
 | The bot sends nothing | Check: paired (Settings), the switch is on, `tail ~/.cchand/serve.log` on the server for Telegram errors. |
 | Bring back: **both copies went on** | The laptop's copy was written while the session was away. Both are kept; resume the server's under the new id shown. |
+| Commits made on the server fail, or carry a name that is not yours | git on the server has no identity: set it as in part 2. |
 | `pull`: `session … was not sent from here` | Name the server: `cchand pull <id> --from myserver`. |
 
 ## Stopping and removing it
