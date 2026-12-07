@@ -8,6 +8,7 @@ import { parseSessionId, type SessionId } from './session-id.js';
 import { paneTail, stopTmux, typeReply } from './tmux.js';
 import { findSession } from './sessions.js';
 import { transcriptTail } from './transcript-tail.js';
+import { serverChanges } from './server-changes.js';
 import { BRING_BACK_STEPS, bringBackWork, SEND_STEPS, sendWork } from './web-flows.js';
 import { Jobs } from './web-jobs.js';
 import { serverPaths } from './server-paths.js';
@@ -121,6 +122,12 @@ export function webRoutes(ctx: WebContext): Routes {
       const session = await findSession({ claudeDir: serverPaths(ctx.home).claude, id });
       if (session === null) return notHere;
       return { status: 200, body: { ok: true, said: await transcriptTail(session.file) } };
+    },
+
+    'GET /api/changes': async ({ query }) => {
+      const id = await hereId(query.get('id'));
+      const changes = id === null ? null : await serverChanges({ home: ctx.home, id });
+      return changes === null ? notHere : { status: 200, body: { ok: true, changes } };
     },
 
     'POST /api/stop': async ({ body }) => {

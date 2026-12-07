@@ -30,7 +30,7 @@ export type AcceptResult = { ok: true; cwd: string; tmux: string; attach: string
 
 const branchOf = (id: SessionId): string => `handoff/${id}`;
 /** The commit the session arrived at: the laptop has it, so the way back starts from there. */
-const arrivedRef = (id: SessionId): string => `refs/cchand/arrived/${id}`;
+export const arrivedRef = (id: SessionId): string => `refs/cchand/arrived/${id}`;
 
 async function exists(p: string): Promise<boolean> {
   try {

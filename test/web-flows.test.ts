@@ -12,6 +12,7 @@ import { parseSessionId } from '../src/session-id.js';
 import type { ApiReply, Routes } from '../src/web.js';
 import { webRoutes } from '../src/web-api.js';
 import type { Device } from '../src/web-auth.js';
+import type { Changes } from '../src/server-changes.js';
 import type { Job } from '../src/web-jobs.js';
 import { git, laptopWithSession, sessionLine, tmp } from './helpers.js';
 
@@ -188,6 +189,16 @@ test('bring back: the transcript and the server\'s work reach the laptop, and th
   try {
     const sent = await send(s.routes);
     workOnServer({ home: s.home, cwd: String(sent.result?.['cwd']), n: 3 });
+    const cwd = String(sent.result?.['cwd']);
+    fs.writeFileSync(path.join(cwd, 'wip.txt'), 'changed\non the server\n');
+    git(cwd, 'add', 'wip.txt');
+    git(cwd, '-c', 'user.name=S', '-c', 'user.email=s@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'server work');
+    const changes = ((await call({ routes: s.routes, key: 'GET /api/changes', query: `id=${id}` })).body as { changes: Changes }).changes;
+    assert.deepEqual(
+      { ...changes, files: changes.files.map((f) => [f.status, path.basename(f.path)]) },
+      { files: [['M', 'wip.txt'], ['?', 'server.txt']], total: 2, commits: 1, added: 2, removed: 1 },
+    );
+    assert.equal((await call({ routes: s.routes, key: 'GET /api/changes', query: 'id=00000000-0000-4000-8000-000000000000' })).status, 404, 'not a session here');
     const job = await bringBack(s.routes);
     assert.equal(job.state, 'done', JSON.stringify(job.failure));
     assert.deepEqual(job.result, { outcome: 'updated', forkId: null, branch: `handoff/${id}`, writtenHereAfterHandoff: false });
