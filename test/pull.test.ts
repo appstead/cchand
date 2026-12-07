@@ -31,7 +31,7 @@ async function laptop({ atHandoff, here }: { atHandoff: string; here: string }):
   const claudeDir = tmp('claude');
   const stateDir = tmp('state');
   const file = put(path.join(claudeDir, 'projects', '-work-api', `${id}.jsonl`), here);
-  await recordHandoff({ stateDir, handoff: { id, host: 'droplet', sha256: sha(atHandoff), at: '2026-12-07T12:00:00Z' } });
+  await recordHandoff({ stateDir, handoff: { id, host: 'droplet', sha256: sha(atHandoff), at: '2026-12-07T12:00:00Z', cwd: '/work/api' } });
   return { claudeDir, stateDir, file };
 }
 const pull = (l: { claudeDir: string; stateDir: string }, server: string) =>

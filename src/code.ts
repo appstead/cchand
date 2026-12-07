@@ -42,6 +42,11 @@ export interface ExportArgs {
   id: SessionId;
   /** The bundle file to write. */
   out: string;
+  /**
+   * The commit the other machine has, for the bundle to start from; null to send the whole history. Left out, it is
+   * guessed from the branch's upstream and origin. One that is not an ancestor of what goes is taken as null.
+   */
+  base?: string | null;
 }
 
 /** The commit of the unsaved work, built on a temporary index, or null when nothing is unsaved. */
@@ -69,7 +74,18 @@ async function baseOf({ git, head, branch }: { git: Git; head: string; branch: s
 }
 
 /** Saves the session's work and bundles it, or says what stands in the way and writes nothing. */
-export async function exportCode({ cwd, id, out }: ExportArgs): Promise<ExportResult> {
+/** The commit `exportCode` would start the bundle from, to ask the other machine whether it has it; null when there is none. */
+export async function suggestBase({ cwd }: { cwd: string }): Promise<string | null> {
+  const probe = new Git(cwd);
+  const top = await probe.run(['rev-parse', '--show-toplevel']);
+  if (top.code !== 0) return null;
+  const git = new Git(top.stdout.trim());
+  const branch = (await git.run(['symbolic-ref', '--short', '-q', 'HEAD'])).stdout.trim();
+  if (branch === '' || (await git.run(['rev-parse', '--verify', '--quiet', 'HEAD'])).code !== 0) return null;
+  return baseOf({ git, head: 'HEAD', branch });
+}
+
+export async function exportCode({ cwd, id, out, base: wanted }: ExportArgs): Promise<ExportResult> {
   const probe = new Git(cwd);
   const inside = await probe.run(['rev-parse', '--show-toplevel']);
   if (inside.code !== 0) return { ok: false, reason: 'not_repo' };
@@ -89,7 +105,8 @@ export async function exportCode({ cwd, id, out }: ExportArgs): Promise<ExportRe
   const ref = refOf(id);
   await git.out(['update-ref', ref, head]);
 
-  const base = await baseOf({ git, head, branch });
+  const base =
+    wanted === undefined ? await baseOf({ git, head, branch }) : wanted !== null && (await git.run(['merge-base', '--is-ancestor', wanted, head])).code === 0 ? wanted : null;
   const carries = base === null || (await git.out(['rev-list', '--count', `${base}..${head}`])) !== '0';
   if (carries) await git.out(['bundle', 'create', out, ref, ...(base === null ? [] : [`^${base}`])], { timeoutMs: 10 * 60_000 });
   const ignored = (await git.out(['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']))

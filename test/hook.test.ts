@@ -45,7 +45,7 @@ test('handleHook: opening a handed-off session warns the user, with the host and
   const stateDir = tmp('state');
   const start = { ...base, hook_event_name: 'SessionStart', source: 'resume' };
   assert.deepEqual(await handleHook({ payload: start, stateDir, nowMs: NOW }), { exitCode: 0, stderr: '' }, 'not handed off: nothing to say');
-  await recordHandoff({ stateDir, handoff: { id, host: 'droplet', sha256: SHA, at: AT } });
+  await recordHandoff({ stateDir, handoff: { id, host: 'droplet', sha256: SHA, at: AT, cwd: '/work/api' } });
   const r = await handleHook({ payload: start, stateDir, nowMs: NOW });
   assert.equal(r.exitCode, 2);
   assert.match(r.stderr, /handed to droplet/);
@@ -64,8 +64,8 @@ test('handleHook: input that is not a hook of a session does nothing', async () 
 test('handoff: a record is read back; a broken one is an error, not "not handed off"', async () => {
   const stateDir = tmp('state');
   assert.equal(await readHandoff({ stateDir, id }), null);
-  await recordHandoff({ stateDir, handoff: { id, host: 'dev@10.0.0.5', sha256: SHA, at: AT } });
-  assert.deepEqual(await readHandoff({ stateDir, id }), { id, host: 'dev@10.0.0.5', sha256: SHA, at: AT });
+  await recordHandoff({ stateDir, handoff: { id, host: 'dev@10.0.0.5', sha256: SHA, at: AT, cwd: '/work/api' } });
+  assert.deepEqual(await readHandoff({ stateDir, id }), { id, host: 'dev@10.0.0.5', sha256: SHA, at: AT, cwd: '/work/api' });
   fs.writeFileSync(path.join(stateDir, 'handoffs', `${id}.json`), '{"id":"x"}');
   await assert.rejects(readHandoff({ stateDir, id }), /not a handoff record/);
 });
@@ -73,7 +73,7 @@ test('handoff: a record is read back; a broken one is an error, not "not handed 
 test('handoff: a host that could be read as an ssh option or a path is refused', async () => {
   const stateDir = tmp('state');
   for (const host of ['-oProxyCommand=sh', '/tmp/x', 'a b', '']) {
-    await assert.rejects(recordHandoff({ stateDir, handoff: { id, host, sha256: SHA, at: AT } }), /not an ssh host/, host);
+    await assert.rejects(recordHandoff({ stateDir, handoff: { id, host, sha256: SHA, at: AT, cwd: '/work/api' } }), /not an ssh host/, host);
   }
 });
 

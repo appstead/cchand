@@ -5,7 +5,8 @@ import { appendEvent, type SessionEvent } from './events.js';
 import { readHandoff } from './handoff.js';
 import { scanText } from './secrets.js';
 import { parseSessionId } from './session-id.js';
-import type { Hooks } from './settings.js';
+import { shellQuote } from './remote.js';
+import type { HookGroup, Hooks } from './settings.js';
 
 export interface HookOutcome {
   /** 2 only for `SessionStart`, where Claude Code shows stderr to the user and goes on. */
@@ -27,6 +28,19 @@ function safeMessage(value: unknown): string | undefined {
   const line = (value.split('\n')[0] ?? '').trim().slice(0, MAX_MESSAGE);
   if (line === '' || scanText({ file: 'notification', text: line }).length > 0) return undefined;
   return line;
+}
+
+/** The command line of a hook that runs this cchand: node and the script by their full paths, for `sh -c`. */
+export const cchandCommand = ({ node, script }: { node: string; script: string }): string => `${shellQuote(node)} ${shellQuote(script)}`;
+
+/** A group cchand added, from this install or another one (an `npx` cache moves): the one it adds next replaces it. */
+export function isCchandGroup(group: HookGroup): boolean {
+  const hooks = group['hooks'];
+  return (
+    Array.isArray(hooks) &&
+    hooks.length > 0 &&
+    hooks.every((h: unknown) => typeof h === 'object' && h !== null && 'command' in h && typeof h.command === 'string' && /\/cchand\/dist\/src\/cli\.js'? hook$/.test(h.command))
+  );
 }
 
 /** The hooks cchand adds to `settings.json`: on the server to tell about sessions, on the laptop to warn about handed-off ones. */

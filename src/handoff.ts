@@ -11,6 +11,8 @@ export interface Handoff {
   host: string;
   /** sha256 of the transcript as it left: a copy here that differs was written after the handoff. */
   sha256: string;
+  /** The session's working directory on this machine: where its code comes back to. */
+  cwd: string;
   /** UTC, ISO 8601. */
   at: string;
 }
@@ -31,11 +33,12 @@ function parseHandoff(value: unknown): Handoff | null {
   if (typeof value !== 'object' || value === null) return null;
   const v: Record<string, unknown> = { ...value };
   const id = parseSessionId(v['id']);
-  const { host, sha256, at } = v;
+  const { host, sha256, at, cwd } = v;
   if (id === null || typeof host !== 'string' || !isHost(host)) return null;
+  if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return null;
   if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) return null;
   if (typeof at !== 'string' || !Number.isFinite(Date.parse(at))) return null;
-  return { id, host, sha256, at };
+  return { id, host, sha256, at, cwd };
 }
 
 /** The record of this session, or null when it was not handed off. A record that cannot be read is an error, not "not handed off". */
@@ -62,4 +65,23 @@ export async function readHandoff({ stateDir, id }: { stateDir: string; id: Sess
 /** Forgets the handoff: the session belongs to this machine again. No record is not an error. */
 export async function clearHandoff({ stateDir, id }: { stateDir: string; id: SessionId }): Promise<void> {
   await fs.promises.rm(fileOf({ stateDir, id }), { force: true });
+}
+
+/** The sessions handed off from this machine whose working directory is `cwd`. */
+export async function handoffsIn({ stateDir, cwd }: { stateDir: string; cwd: string }): Promise<Handoff[]> {
+  let names: string[];
+  try {
+    names = await fs.promises.readdir(path.join(stateDir, 'handoffs'));
+  } catch (e) {
+    if (e instanceof Error && 'code' in e && e.code === 'ENOENT') return [];
+    throw e;
+  }
+  const found: Handoff[] = [];
+  for (const name of names) {
+    const id = name.endsWith('.json') ? parseSessionId(name.slice(0, -'.json'.length)) : null;
+    if (id === null) continue;
+    const handoff = await readHandoff({ stateDir, id });
+    if (handoff?.cwd === cwd) found.push(handoff);
+  }
+  return found;
 }

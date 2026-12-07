@@ -1,0 +1,193 @@
+// The laptop's side of a handoff: `push` packs a session and has the server accept it, `pull` has the server release it
+// and takes it back. The record of the handoff is written only once the server has the session, and cleared only once
+// it is back, so there is never a moment without one machine owning it.
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { exportCode, importCode, suggestBase } from './code.js';
+import type { ExecResult } from './exec.js';
+import { Git } from './git.js';
+import { readHandoff, recordHandoff } from './handoff.js';
+import { sha256File } from './hash.js';
+import { cchandCommand, cchandHooks, isCchandGroup } from './hook.js';
+import { pullTranscript, type PullOutcome } from './pull.js';
+import { checkReadiness, type Readiness } from './readiness.js';
+import type { Remote } from './remote.js';
+import { CLAUDE, REPOS, incomingOf, outgoingOf } from './server-paths.js';
+import type { SessionId } from './session-id.js';
+import { findSession, isActive, listSessions, type Session } from './sessions.js';
+import { addHooks, collectSettings } from './settings.js';
+import type { SecretFinding } from './secrets.js';
+import { BUNDLE, readTransfer, SETTINGS_DIR, TRANSCRIPT, writeManifest } from './transfer.js';
+
+export type Failure = { ok: false; reason: string; message: string; findings?: SecretFinding[]; readiness?: Readiness };
+
+export interface LaptopArgs {
+  claudeDir: string;
+  /** cchand's own folder here. */
+  stateDir: string;
+  home: string;
+  remote: Remote;
+  /** node and cchand's script, for the hook that warns when a handed-off session is opened here. */
+  cli: { node: string; script: string };
+  nowMs: number;
+}
+
+export type PushResult =
+  | {
+      ok: true;
+      id: SessionId;
+      /** What to run on the server to join the session. */
+      attach: string[];
+      /** Hooks whose commands name a path of this machine: they will not find it on the server. */
+      hooksWithLocalPaths: string[];
+      /** What of the settings was left behind, and why. */
+      settingsSkipped: string[];
+      /** Whether the whole history went, the server having none of it. */
+      wholeHistory: boolean;
+    }
+  | Failure;
+
+/** The session to send: the one named, else the one written last in this working directory. */
+async function pick({ claudeDir, id, cwd }: { claudeDir: string; id: SessionId | null; cwd: string }): Promise<Session | null> {
+  if (id !== null) return findSession({ claudeDir, id });
+  return (await listSessions({ claudeDir })).find((s) => s.cwd === cwd) ?? null;
+}
+
+function remoteFailure(what: string, r: ExecResult): Failure {
+  // cchand on the server prints its answer as one JSON line; anything else is the error of ssh or of the shell.
+  try {
+    const parsed: unknown = JSON.parse(r.stdout);
+    if (typeof parsed === 'object' && parsed !== null && 'reason' in parsed && 'message' in parsed && typeof parsed.reason === 'string' && typeof parsed.message === 'string') {
+      return { ok: false, reason: parsed.reason, message: `${what}: ${parsed.message}` };
+    }
+  } catch {
+    // Not cchand's answer: the stderr below says what went wrong.
+  }
+  return { ok: false, reason: 'remote', message: `${what}: ${r.stderr.trim() || r.stdout.trim() || `exit ${r.code}`}` };
+}
+
+/** Event names of hooks whose command holds this machine's home folder. */
+function hooksWithPath({ hooks, home }: { hooks: Record<string, unknown[]> | null; home: string }): string[] {
+  if (hooks === null) return [];
+  return Object.entries(hooks)
+    .filter(([, groups]) => JSON.stringify(groups).includes(home))
+    .map(([event]) => event);
+}
+
+export async function pushSession({ claudeDir, stateDir, home, remote, cli, nowMs, id, cwd }: LaptopArgs & { id: SessionId | null; cwd: string }): Promise<PushResult> {
+  const session = await pick({ claudeDir, id, cwd });
+  if (session === null) return { ok: false, reason: 'no_session', message: id === null ? `no session of ${cwd}` : `no session ${id} on this machine` };
+  if (isActive({ session, nowMs })) return { ok: false, reason: 'active', message: `session ${session.id} is being written: close claude first` };
+  if ((await readHandoff({ stateDir, id: session.id })) !== null) return { ok: false, reason: 'handed_off', message: `session ${session.id} is already on a server: bring it back first` };
+  if (session.cwd === null) return { ok: false, reason: 'no_cwd', message: `the transcript of ${session.id} does not say where it ran` };
+
+  const serverHome = (await remote.run('printenv', ['HOME'])).stdout.trim();
+  if (!path.posix.isAbsolute(serverHome)) return { ok: false, reason: 'remote', message: `cannot reach ${remote.host}` };
+  const readiness = await checkReadiness({ runner: { run: (c, a) => remote.run(c, a, { env: { CLAUDE_CONFIG_DIR: `${serverHome}/${CLAUDE}` } }) }, nowMs });
+  if (!readiness.ready) return { ok: false, reason: 'server_not_ready', message: `${remote.host} cannot take a session yet`, readiness };
+
+  const probe = new Git(session.cwd);
+  const top = await probe.run(['rev-parse', '--show-toplevel']);
+  if (top.code !== 0) return { ok: false, reason: 'not_repo', message: `${session.cwd} is not in a git repository` };
+  const repo = path.basename(top.stdout.trim());
+  const subdir = (await probe.out(['rev-parse', '--show-prefix'])).replace(/\/$/, '');
+  const candidate = await suggestBase({ cwd: session.cwd });
+  const has = candidate !== null && (await remote.run('git', ['-C', `${REPOS}/${repo}`, 'cat-file', '-e', `${candidate}^{commit}`])).code === 0;
+
+  const stage = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cchand-push-'));
+  try {
+    const code = await exportCode({ cwd: session.cwd, id: session.id, out: path.join(stage, BUNDLE), base: has ? candidate : null });
+    if (!code.ok) return { ok: false, reason: code.reason, message: `the code of ${session.id} cannot go: ${code.reason}`, ...(code.findings === undefined ? {} : { findings: code.findings }) };
+    const settings = await collectSettings({ claudeDir, home });
+    if (!settings.ok) {
+      return settings.reason === 'secrets'
+        ? { ok: false, reason: 'secrets', message: 'the settings hold credentials', findings: settings.findings }
+        : { ok: false, reason: settings.reason, message: settings.message };
+    }
+    for (const f of settings.manifest.files) {
+      const target = path.join(stage, SETTINGS_DIR, ...f.path.split('/'));
+      await fs.promises.mkdir(path.dirname(target), { recursive: true });
+      await fs.promises.copyFile(path.join(claudeDir, ...f.path.split('/')), target);
+    }
+    const transcript = path.join(stage, TRANSCRIPT);
+    await fs.promises.copyFile(session.file, transcript);
+    const sha256 = await sha256File(transcript);
+    await writeManifest({
+      dir: stage,
+      manifest: {
+        id: session.id,
+        transcriptSha256: sha256,
+        code: { repo, subdir, branch: code.branch, head: code.head, base: code.base, bundle: code.bundle !== null },
+        settings: settings.manifest,
+      },
+    });
+
+    const incoming = incomingOf(session.id);
+    await remote.run('rm', ['-rf', '--', incoming]);
+    await remote.run('mkdir', ['-p', '--', path.posix.dirname(incoming)]);
+    await remote.upload({ from: stage, to: incoming });
+    const accepted = await remote.run('cchand', ['accept', session.id]);
+    if (accepted.code !== 0) return remoteFailure(`${remote.host} did not take it`, accepted);
+
+    await recordHandoff({ stateDir, handoff: { id: session.id, host: remote.host, sha256, at: new Date(nowMs).toISOString(), cwd: session.cwd } });
+    await addHooks({ claudeDir, hooks: cchandHooks({ command: cchandCommand(cli), role: 'laptop' }), stale: isCchandGroup });
+    const attach = ['ssh', remote.host, '-t', ...parseAttach(accepted.stdout)];
+    return { ok: true, id: session.id, attach, hooksWithLocalPaths: hooksWithPath({ hooks: settings.manifest.hooks, home }), settingsSkipped: settings.skipped, wholeHistory: code.base === null };
+  } finally {
+    await fs.promises.rm(stage, { recursive: true, force: true });
+  }
+}
+
+function parseAttach(stdout: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(stdout);
+    if (typeof parsed === 'object' && parsed !== null && 'attach' in parsed && Array.isArray(parsed.attach) && parsed.attach.every((w: unknown) => typeof w === 'string')) return parsed.attach;
+  } catch {
+    // An answer without the command: the generic one below still joins tmux.
+  }
+  return ['tmux', 'attach-session'];
+}
+
+export type PullSessionResult =
+  | {
+      ok: true;
+      id: SessionId;
+      outcome: PullOutcome;
+      writtenHereAfterHandoff: boolean;
+      /** The branch the server's work is on here, and the branch the session left from. */
+      branch: string | null;
+      from: string;
+      /** Set when the server could not drop its checkout of the session; the session is back all the same. */
+      serverNote?: string;
+    }
+  | Failure;
+
+export async function pullSession({ claudeDir, stateDir, remote, id }: Pick<LaptopArgs, 'claudeDir' | 'stateDir' | 'remote'> & { id: SessionId }): Promise<PullSessionResult> {
+  const handoff = await readHandoff({ stateDir, id });
+  if (handoff === null) return { ok: false, reason: 'not_handed_off', message: `session ${id} was not sent from here` };
+  const released = await remote.run('cchand', ['release', id]);
+  if (released.code !== 0) return remoteFailure(`${remote.host} did not give it back`, released);
+
+  const parent = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cchand-pull-'));
+  try {
+    const stage = path.join(parent, id);
+    await remote.download({ from: outgoingOf(id), to: stage });
+    const read = await readTransfer({ dir: stage, id });
+    if (!read.ok) return { ok: false, reason: 'bad_transfer', message: read.message };
+    const { code } = read.manifest;
+
+    const top = await new Git(handoff.cwd).run(['rev-parse', '--show-toplevel']);
+    if (top.code !== 0) return { ok: false, reason: 'not_repo', message: `${handoff.cwd} is not in a git repository any more` };
+    const imported = await importCode({ dir: top.stdout.trim(), id, bundle: code.bundle ? path.join(stage, BUNDLE) : null, head: code.head });
+    if (!imported.ok) return imported;
+    const from = (await new Git(handoff.cwd).run(['symbolic-ref', '--short', '-q', 'HEAD'])).stdout.trim();
+
+    const pulled = await pullTranscript({ claudeDir, stateDir, id, cwd: handoff.cwd, source: path.join(stage, TRANSCRIPT) });
+    const done = await remote.run('cchand', ['release', id, '--done']);
+    const result = { ok: true as const, id, outcome: pulled.outcome, writtenHereAfterHandoff: pulled.writtenHereAfterHandoff, branch: imported.branch, from };
+    return done.code === 0 ? result : { ...result, serverNote: remoteFailure(`${remote.host} kept its checkout of the session`, done).message };
+  } finally {
+    await fs.promises.rm(parent, { recursive: true, force: true });
+  }
+}

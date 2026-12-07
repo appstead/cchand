@@ -177,9 +177,20 @@ test('addHooks: cchand hooks join those here once, and adding them again changes
   const claude = path.join(tmp('server'), '.claude');
   put(claude, 'settings.json', JSON.stringify({ hooks: { PreToolUse: [HOOK] } }));
   const mine = { Stop: [{ hooks: [{ type: 'command', command: 'cchand hook', timeout: 10 }] }] };
-  assert.deepEqual(await addHooks({ claudeDir: claude, hooks: mine, now: () => 5 }), { ok: true, added: 1, kept: 'settings.json.bak-5' });
+  assert.deepEqual(await addHooks({ claudeDir: claude, hooks: mine, now: () => 5 }), { ok: true, added: 1, removed: 0, kept: 'settings.json.bak-5' });
   assert.deepEqual(JSON.parse(read(claude, 'settings.json')).hooks, { PreToolUse: [HOOK], ...mine });
-  assert.deepEqual(await addHooks({ claudeDir: claude, hooks: mine, now: () => 6 }), { ok: true, added: 0, kept: null });
+  assert.deepEqual(await addHooks({ claudeDir: claude, hooks: mine, now: () => 6 }), { ok: true, added: 0, removed: 0, kept: null });
   const fresh = path.join(tmp('server'), '.claude');
-  assert.deepEqual(await addHooks({ claudeDir: fresh, hooks: mine }), { ok: true, added: 1, kept: null });
+  assert.deepEqual(await addHooks({ claudeDir: fresh, hooks: mine }), { ok: true, added: 1, removed: 0, kept: null });
+});
+
+test('addHooks: a group the new ones replace is taken out, and those of the user stay', async () => {
+  const claude = path.join(tmp('server'), '.claude');
+  const old = { hooks: [{ type: 'command', command: "'/old/node' '/npx/a/cchand/dist/src/cli.js' hook", timeout: 10 }] };
+  put(claude, 'settings.json', JSON.stringify({ hooks: { SessionStart: [old, HOOK] } }));
+  const now = { SessionStart: [{ hooks: [{ type: 'command', command: "'/new/node' '/npx/b/cchand/dist/src/cli.js' hook", timeout: 10 }] }] };
+  const isOld = (g: object): boolean => JSON.stringify(g).includes('/cchand/dist/src/cli.js');
+  assert.deepEqual(await addHooks({ claudeDir: claude, hooks: now, stale: isOld, now: () => 1 }), { ok: true, added: 1, removed: 1, kept: 'settings.json.bak-1' });
+  assert.deepEqual(JSON.parse(read(claude, 'settings.json')).hooks, { SessionStart: [HOOK, ...now.SessionStart] });
+  assert.deepEqual(await addHooks({ claudeDir: claude, hooks: now, stale: isOld, now: () => 2 }), { ok: true, added: 0, removed: 0, kept: null }, 'the same again changes nothing');
 });

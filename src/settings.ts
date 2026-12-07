@@ -287,39 +287,67 @@ async function readSettings(file: string): Promise<{ settings: Record<string, un
 
 interface HooksPlan {
   added: number;
-  /** Writes `settings.json` when anything was added; the copy of the old one it kept, if there was one. */
+  removed: number;
+  /** Writes `settings.json` when anything changed; the copy of the old one it kept, if there was one. */
   write(stamp: number): Promise<string | null>;
 }
 
-/** Hooks merged into this machine's `settings.json`, read and checked now and written later; 'bad' when it cannot be read. */
-async function planHooks({ dir, hooks: incoming }: { dir: string; hooks: Hooks }): Promise<HooksPlan | 'bad'> {
+/** A matcher group of `settings.json` → `hooks`. */
+export type HookGroup = Hooks[string][number];
+
+/**
+ * Hooks merged into this machine's `settings.json`, read and checked now and written later; 'bad' when it cannot be
+ * read. `stale` picks groups here to take out first, unless one of the incoming groups is the same.
+ */
+async function planHooks({ dir, hooks: incoming, stale = () => false }: { dir: string; hooks: Hooks; stale?: (group: HookGroup) => boolean }): Promise<HooksPlan | 'bad'> {
   const file = path.join(dir, SETTINGS);
   const read = await readSettings(file);
   if (read === 'bad') return 'bad';
   const current = read?.settings ?? {};
   const here = current['hooks'] === undefined ? {} : parseHooks(current['hooks']);
   if (here === null) return 'bad';
-  const { hooks, added } = mergeHooks({ here, incoming });
+  const wanted = Object.values(incoming).flat();
+  let removed = 0;
+  const kept = Object.fromEntries(
+    Object.entries(here).map(([event, groups]) => [
+      event,
+      groups.filter((g) => {
+        const drop = stale(g) && !wanted.some((w) => isDeepStrictEqual(w, g));
+        if (drop) removed++;
+        return !drop;
+      }),
+    ]),
+  );
+  const { hooks, added } = mergeHooks({ here: kept, incoming });
   return {
     added,
+    removed,
     write: async (stamp) => {
-      if (added === 0) return null;
-      let kept: string | null = null;
+      if (added === 0 && removed === 0) return null;
+      let copy: string | null = null;
       if (read !== null) {
         await fs.promises.copyFile(file, `${file}.bak-${stamp}`);
-        kept = `${SETTINGS}.bak-${stamp}`;
+        copy = `${SETTINGS}.bak-${stamp}`;
       }
       await writeAtomic({ target: file, data: `${JSON.stringify({ ...current, hooks }, null, 2)}\n`, mode: read?.mode ?? 0o600 });
-      return kept;
+      return copy;
     },
   };
 }
 
-/** Adds hooks to this machine's `settings.json`, keeping the old file beside it; nothing here is removed or changed. */
-export async function addHooks({ claudeDir, hooks, now = Date.now }: { claudeDir: string; hooks: Hooks; now?: () => number }): Promise<{ ok: true; added: number; kept: string | null } | { ok: false; reason: 'bad_settings' }> {
-  const plan = await planHooks({ dir: path.resolve(claudeDir), hooks });
+export interface AddHooksArgs {
+  claudeDir: string;
+  hooks: Hooks;
+  /** Groups here that the new ones replace, such as cchand's own from another install; nothing else is removed. */
+  stale?: (group: HookGroup) => boolean;
+  now?: () => number;
+}
+
+/** Adds hooks to this machine's `settings.json`, keeping the old file beside it. */
+export async function addHooks({ claudeDir, hooks, stale, now = Date.now }: AddHooksArgs): Promise<{ ok: true; added: number; removed: number; kept: string | null } | { ok: false; reason: 'bad_settings' }> {
+  const plan = await planHooks({ dir: path.resolve(claudeDir), hooks, ...(stale === undefined ? {} : { stale }) });
   if (plan === 'bad') return { ok: false, reason: 'bad_settings' };
-  return { ok: true, added: plan.added, kept: await plan.write(now()) };
+  return { ok: true, added: plan.added, removed: plan.removed, kept: await plan.write(now()) };
 }
 
 /**

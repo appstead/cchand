@@ -31,7 +31,7 @@ test('cchand ls lists the sessions of the config folder, and says so when there 
 });
 
 test('cchand with a command that is not written yet says so and exits with 2', () => {
-  const r = run('pull');
+  const r = run('init');
   assert.equal(r.status, 2);
   assert.match(r.stderr, /not implemented yet/);
 });
@@ -50,7 +50,7 @@ test('cchand hook reads the hook input on stdin; a handed-off session opening wa
   const start = JSON.stringify({ session_id: id, hook_event_name: 'SessionStart', source: 'resume' });
   assert.equal(hook(start).status, 0);
   fs.mkdirSync(path.join(home, '.cchand', 'handoffs'), { recursive: true });
-  fs.writeFileSync(path.join(home, '.cchand', 'handoffs', `${id}.json`), JSON.stringify({ id, host: 'droplet', sha256: 'a'.repeat(64), at: '2026-12-07T12:00:00Z' }));
+  fs.writeFileSync(path.join(home, '.cchand', 'handoffs', `${id}.json`), JSON.stringify({ id, host: 'droplet', sha256: 'a'.repeat(64), at: '2026-12-07T12:00:00Z', cwd: '/work/api' }));
   const r = hook(start);
   assert.equal(r.status, 2);
   assert.match(r.stderr, /handed to droplet/);

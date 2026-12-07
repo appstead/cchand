@@ -8,6 +8,12 @@ import type { SessionId } from './session-id.js';
 /** The tmux session of a Claude Code session: one per id, so starting twice finds the first. */
 export const tmuxName = (id: SessionId): string => `cchand-${id}`;
 
+/** Stops it: claude gets SIGHUP; what it wrote to the transcript stays. Not running already is not an error. */
+export async function stopTmux({ runner, id }: { runner: Runner; id: SessionId }): Promise<void> {
+  const r = await runner.run('tmux', ['kill-session', '-t', `=${tmuxName(id)}`]);
+  if (r.code !== 0 && r.code !== 1) throw new Error(`stopTmux: tmux kill-session exited with ${r.code}: ${r.stderr.trim()}`);
+}
+
 /** What to run to join it, on the server. */
 export const attachCommand = (id: SessionId): string[] => ['tmux', 'attach-session', '-t', `=${tmuxName(id)}`];
 
@@ -18,7 +24,15 @@ export type StartResult =
 const NOT_FOUND = 127;
 const MAX_MESSAGE = 300;
 
-export async function startInTmux({ runner, id, cwd }: { runner: Runner; id: SessionId; cwd: string }): Promise<StartResult> {
+export interface StartArgs {
+  runner: Runner;
+  id: SessionId;
+  cwd: string;
+  /** Set for claude in the tmux session, such as the Claude folder it uses. */
+  env?: Readonly<Record<string, string>>;
+}
+
+export async function startInTmux({ runner, id, cwd, env = {} }: StartArgs): Promise<StartResult> {
   if (!path.isAbsolute(cwd)) return { ok: false, reason: 'bad_cwd', message: `the session's cwd is not an absolute path: ${cwd}` };
   const name = tmuxName(id);
   // `=` asks for this name exactly; without it tmux takes any session the name is the start of.
@@ -26,7 +40,8 @@ export async function startInTmux({ runner, id, cwd }: { runner: Runner; id: Ses
   if (has.code === NOT_FOUND) return { ok: false, reason: 'no_tmux', message: 'tmux is not installed on this machine' };
   if (has.code === 0) return { ok: false, reason: 'running', message: `the session already runs in tmux as ${name}` };
   // Arguments after `--` reach claude as they are, without a shell.
-  const started = await runner.run('tmux', ['new-session', '-d', '-s', name, '-c', cwd, '--', 'claude', '--resume', id]);
+  const vars = Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
+  const started = await runner.run('tmux', ['new-session', '-d', '-s', name, '-c', cwd, ...vars, '--', 'claude', '--resume', id]);
   if (started.code !== 0) return { ok: false, reason: 'failed', message: `tmux could not start it: ${started.stderr.trim().slice(0, MAX_MESSAGE) || `exit ${started.code}`}` };
   return { ok: true, name };
 }
