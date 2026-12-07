@@ -8,6 +8,7 @@ import { handoffsIn, isHost, readHandoff } from './handoff.js';
 import { pullSession, pushSession, type Failure } from './laptop.js';
 import { shellQuote, sshRemote } from './remote.js';
 import { accept, release, releaseDone } from './server.js';
+import { projectHere, recordMove } from './moves.js';
 import { serverPaths } from './server-paths.js';
 import { acceptTrust } from './tmux.js';
 import { parseSessionId, type SessionId } from './session-id.js';
@@ -16,6 +17,7 @@ import { serveWeb } from './web.js';
 import { TunnelControl, tunnelRoutes } from './web-tunnel.js';
 import { BotControl, telegramRoutes } from './web-telegram.js';
 import { MiniAppSessions } from './web-miniapp.js';
+import { Notifier } from './notify.js';
 import { findOnPath } from './tunnel.js';
 import { readServeSettings } from './serve-settings.js';
 import { claudeRunnerFor, webRoutes } from './web-api.js';
@@ -175,6 +177,7 @@ export async function acceptCommand(args: readonly string[], io: Io): Promise<nu
   const r = await accept({ home: io.home, id, cli: io.cli, runner: localRunner });
   if (!r.ok) return answer(io, r, false);
   const trust = await acceptTrust({ runner: localRunner, id, worktree: serverPaths(io.home).workOf(id), pause: realPause });
+  await recordMove({ home: io.home, id, kind: 'handed', nowMs: Date.now(), project: await projectHere({ home: io.home, id }) });
   return answer(io, { ...r, trust }, true);
 }
 
@@ -183,7 +186,14 @@ export async function releaseCommand(args: readonly string[], io: Io): Promise<n
   if (typeof flags === 'string') return (io.err(`${flags}\n`), 2);
   const id = sessionArg(flags, io, { required: true });
   if (id === 'bad' || id === null) return 2;
-  const r = flags.options.has('--done') ? await releaseDone({ home: io.home, id }) : await release({ home: io.home, id, runner: localRunner, nowMs: Date.now() });
+  if (!flags.options.has('--done')) {
+    const r = await release({ home: io.home, id, runner: localRunner, nowMs: Date.now() });
+    return answer(io, r, r.ok);
+  }
+  // Read before the checkout goes: it names the repository.
+  const project = await projectHere({ home: io.home, id });
+  const r = await releaseDone({ home: io.home, id });
+  if (r.ok) await recordMove({ home: io.home, id, kind: 'returned', nowMs: Date.now(), project });
   return answer(io, r, r.ok);
 }
 
@@ -230,6 +240,14 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
   const server = await serveWeb({ stateDir, listen, port, routes: { ...routes, ...telegramRoutes({ stateDir, control: bot, nowMs: Date.now }), ...tunnelRoutes({ stateDir, control: tunnel }) }, nowMs: Date.now, publicHost: () => tunnel.publicHost(), miniApp: new MiniAppSessions({ stateDir, nowMs: Date.now, log }) });
   tunnel.apply(await readServeSettings(stateDir));
   await bot.restart();
+  const notifier = new Notifier({
+    stateDir,
+    projectOf: (id) => projectHere({ home: io.home, id }),
+    enabled: async (kind) => (await readServeSettings(stateDir)).notify[kind],
+    send: (notice) => bot.notify(notice),
+    log,
+  });
+  await notifier.start();
   io.out(`cchand UI: http://${shown}:${port}\n`);
   if (listen === '127.0.0.1' || listen === '::1' || listen === 'localhost') io.out(`  from the laptop: ssh -N -L ${port}:${listen === '::1' ? '[::1]' : '127.0.0.1'}:${port} <this host>, then http://localhost:${port}\n`);
   io.out(codeLine(await createPairing({ stateDir, nowMs: Date.now() })));
@@ -238,6 +256,7 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
     process.once('SIGINT', resolve);
     process.once('SIGTERM', resolve);
   });
+  notifier.stop();
   tunnel.dispose();
   bot.stop();
   await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -77,7 +77,7 @@ async function aliveTmux(runner: Runner): Promise<Set<string>> {
 }
 
 /** The repository a worktree belongs to, from its `.git` file (`gitdir: …/.cchand/repos/<name>/.git/worktrees/<id>`). */
-async function repoOfWorktree(work: string): Promise<string | null> {
+export async function repoOfWorktree(work: string): Promise<string | null> {
   try {
     const text = await fs.promises.readFile(path.join(work, '.git'), 'utf8');
     return /\/\.cchand\/repos\/([^/\n]+)\/\.git\/worktrees\//.exec(text)?.[1] ?? null;

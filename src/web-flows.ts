@@ -5,6 +5,7 @@ import type { Runner } from './exec.js';
 import { confirmHandoff, fetchSession, laptopList, returnSession } from './laptop-link.js';
 import type { Readiness } from './readiness.js';
 import { accept, release, releaseDone } from './server.js';
+import { projectHere, recordMove } from './moves.js';
 import { serverPaths } from './server-paths.js';
 import type { SessionId } from './session-id.js';
 import { acceptTrust, stopTmux } from './tmux.js';
@@ -71,6 +72,7 @@ export function sendWork({ ctx, id }: { ctx: FlowContext; id: SessionId }): JobW
       const message = confirmed.reason === 'changed_here' ? 'the session was written on the laptop while it was being sent; it stays there, nothing runs here' : `the laptop did not confirm (${confirmed.message}); the session stays there, nothing runs here`;
       return { ok: false, reason: confirmed.reason, message };
     }
+    await recordMove({ home: ctx.home, id, kind: 'handed', nowMs: ctx.nowMs(), project: await projectHere({ home: ctx.home, id }) });
     return { ok: true, result: { cwd: accepted.cwd, tmux: accepted.tmux, attach: accepted.attach, trust } };
   };
 }
@@ -99,7 +101,9 @@ export function bringBackWork({ ctx, id }: { ctx: FlowContext; id: SessionId }):
     if (!back.ok) return { ...back, message: `${back.message}; claude is stopped here and the session waits on the server: bring it back again` };
 
     step('clean');
+    const project = await projectHere({ home: ctx.home, id });
     await releaseDone({ home: ctx.home, id });
+    await recordMove({ home: ctx.home, id, kind: back.outcome === 'forked' ? 'conflict' : 'returned', nowMs: ctx.nowMs(), project });
     const { ok: _ok, ...result } = back;
     return { ok: true, result: { ...result } };
   };

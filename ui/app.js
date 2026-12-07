@@ -9,7 +9,10 @@ const tg = {
   token: sessionStorage.getItem('cchand-tg'),
   routes: JSON.parse(sessionStorage.getItem('cchand-tg-routes') ?? 'null'),
 };
-if (tg.initData) history.replaceState(null, '', `${location.pathname}#/sessions`);
+// A bot's Open button names the session it is about: `/?session=<id>`.
+const opened = new URLSearchParams(location.search).get('session');
+const openAt = /^[0-9a-f-]{36}$/.test(opened ?? '') ? `#/session/${opened}` : null;
+if (tg.initData || openAt) history.replaceState(null, '', `${location.pathname}${openAt ?? (tg.initData ? '#/sessions' : location.hash)}`);
 const inTelegram = () => tg.initData !== null || tg.token !== null;
 
 /** Whether this page may make a call: all of them on the server's page, the phone's list in Telegram. */
@@ -392,6 +395,42 @@ function claudeCard() {
   return box;
 }
 
+const NOTICES = [
+  ['needs-answer', 'Claude needs your answer'],
+  ['finished', 'Claude finished'],
+  ['moved', 'A session handed over or brought back, and conflicts'],
+  ['login', 'Claude’s sign-in on the server expired'],
+  ['laptop', 'The laptop connected or went away'],
+];
+
+function noticesBox(t) {
+  const error = el('p', { class: 'error', role: 'alert' });
+  const box = el(
+    'fieldset',
+    { class: 'notices' },
+    el('legend', {}, 'The bot tells you when'),
+    ...NOTICES.map(([key, label]) =>
+      el(
+        'label',
+        { class: 'check' },
+        el('input', {
+          type: 'checkbox',
+          checked: t.notify?.[key] === true,
+          disabled: !can('POST /api/telegram/notify'),
+          onchange: async (e) => {
+            error.textContent = '';
+            const r = await api('POST', '/api/telegram/notify', { notify: { [key]: e.target.checked } });
+            if (!r.json.ok) [error.textContent, e.target.checked] = [r.json.message, !e.target.checked];
+          },
+        }),
+        label,
+      ),
+    ),
+    error,
+  );
+  return box;
+}
+
 function telegramCard(t) {
   const bot = t.bot;
   const box = el('div', { class: 'panel' });
@@ -442,6 +481,7 @@ function telegramCard(t) {
     pairing.append(
       el('p', {}, who),
       t.paired ? el('p', { class: 'muted small' }, 'Pairing again replaces whom the bot answers.') : '',
+      t.paired ? noticesBox(t) : '',
       el('div', { class: 'row' }, can('POST /api/telegram/pair') ? pairButton : '', t.paired ? el('button', { class: 'ghost', onclick: async () => (await api('POST', '/api/telegram/unpair'), render()) }, 'Unpair') : ''),
     );
   }

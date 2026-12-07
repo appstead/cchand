@@ -5,6 +5,7 @@ import { realSleep, TelegramBot, type BotEnd } from './telegram-bot.js';
 import { newTelegramCode, pairedWith, readTelegramPairing, writeTelegramPairing } from './telegram-pairing.js';
 import { botStatus, clearBotToken, readBotToken, setBotToken } from './telegram-token.js';
 import type { Routes } from './web.js';
+import { parseNotify, readServeSettings, writeServeSettings } from './serve-settings.js';
 
 export interface BotState {
   running: boolean;
@@ -76,6 +77,11 @@ export class BotControl {
     this.#bot?.setApp(url);
   }
 
+  /** Tells the paired person through the running bot; with no bot running, nothing is told. */
+  async notify(notice: { text: string; session?: string }): Promise<void> {
+    await this.#bot?.notify(notice);
+  }
+
   state(): BotState {
     return { running: this.#bot !== null, username: this.#bot?.username ?? null, problem: this.#problem };
   }
@@ -95,7 +101,8 @@ export function telegramRoutes({ stateDir, control, nowMs }: { stateDir: string;
     const id = bot.set ? Number(bot.botId) : null;
     const paired = id === null ? null : pairedWith(pairing, id);
     const pending = id !== null && pairing.pending?.botId === id && pairing.pending.expiresAt > nowMs() ? { expiresAt: new Date(pairing.pending.expiresAt).toISOString() } : null;
-    return { ok: true, bot: { ...bot, ...control.state() }, paired: paired === null ? null : { name: paired.name, pairedAt: paired.pairedAt }, pending };
+    const { notify } = await readServeSettings(stateDir);
+    return { ok: true, bot: { ...bot, ...control.state() }, paired: paired === null ? null : { name: paired.name, pairedAt: paired.pairedAt }, pending, notify };
   };
 
   return {
@@ -122,6 +129,14 @@ export function telegramRoutes({ stateDir, control, nowMs }: { stateDir: string;
       await writeTelegramPairing({ stateDir, state });
       const username = control.state().username;
       return { status: 200, body: { ok: true, code, link: username === null ? null : `https://t.me/${username}?start=${code}`, expiresAt: new Date(state.pending?.expiresAt ?? 0).toISOString() } };
+    },
+
+    'POST /api/telegram/notify': async ({ body }) => {
+      const asked = typeof body === 'object' && body !== null && 'notify' in body ? body.notify : null;
+      if (typeof asked !== 'object' || asked === null) return { status: 400, body: { ok: false, reason: 'bad_request', message: 'send the notifications to turn on or off' } };
+      const before = await readServeSettings(stateDir);
+      await writeServeSettings({ stateDir, settings: { ...before, notify: parseNotify({ ...before.notify, ...asked }) } });
+      return { status: 200, body: await status() };
     },
 
     'POST /api/telegram/unpair': async () => {

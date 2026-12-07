@@ -122,3 +122,7 @@ ul.findings li { padding-left: 4px; }
   .sessions .actions { text-align: left; }
   .modal { padding: 20px; }
 }
+fieldset.notices { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px 4px; margin: 12px 0; }
+fieldset.notices legend { padding: 0 4px; color: var(--muted); font-size: 13px; }
+label.check { display: flex; gap: 10px; align-items: center; margin: 6px 0; }
+label.check input { width: auto; margin: 0; }

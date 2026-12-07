@@ -55,6 +55,7 @@ export const PHONE_ROUTES: ReadonlySet<string> = new Set([
   'POST /api/claude/login/code',
   'POST /api/claude/login/cancel',
   'GET /api/telegram',
+  'POST /api/telegram/notify',
   'POST /api/telegram/unpair',
 ]);
 

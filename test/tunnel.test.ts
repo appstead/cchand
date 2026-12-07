@@ -3,7 +3,7 @@ import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { DEFAULT_SETTINGS, parseServeSettings, readServeSettings, SETTINGS_FILE, type ServeSettings } from '../src/serve-settings.js';
+import { DEFAULT_NOTIFY, DEFAULT_SETTINGS, parseServeSettings, readServeSettings, SETTINGS_FILE, type ServeSettings } from '../src/serve-settings.js';
 import { serverTunnel, Tunnel, TUNNELS, type TunnelKind, type TunnelProcess } from '../src/tunnel.js';
 import { TunnelControl, tunnelRoutes } from '../src/web-tunnel.js';
 import type { ApiRequest } from '../src/web.js';
@@ -157,7 +157,11 @@ test('serverTunnel: a host that would be an ssh option, an address with a path, 
 
 test('parseServeSettings: a field out of its form keeps the default', () => {
   assert.deepEqual(parseServeSettings(null), DEFAULT_SETTINGS);
-  assert.deepEqual(parseServeSettings({ tunnel: 'bore', server: { host: 1, url: 'https://a.example', port: 70000 } }), { tunnel: null, server: { host: '', url: 'https://a.example', port: 8433 } });
+  assert.deepEqual(parseServeSettings({ tunnel: 'bore', server: { host: 1, url: 'https://a.example', port: 70000 }, notify: { laptop: true, finished: 'no' } }), {
+    tunnel: null,
+    server: { host: '', url: 'https://a.example', port: 8433 },
+    notify: { ...DEFAULT_NOTIFY, laptop: true },
+  });
 });
 
 function control() {
@@ -173,7 +177,7 @@ test('POST /api/tunnel: a choice that can run is saved (0600) and started', asyn
   const routes = tunnelRoutes({ stateDir, ...c });
   const r = await routes['POST /api/tunnel']?.(call({ tunnel: 'ssh', server: { host: 'me@box', url: 'https://cchand.example.com', port: 9000 } }));
   assert.equal(r?.status, 200);
-  const saved = { tunnel: 'ssh', server: { host: 'me@box', url: 'https://cchand.example.com', port: 9000 } };
+  const saved = { tunnel: 'ssh', server: { host: 'me@box', url: 'https://cchand.example.com', port: 9000 }, notify: DEFAULT_NOTIFY };
   assert.deepEqual(c.applied, [saved]);
   assert.deepEqual(await readServeSettings(stateDir), saved);
   assert.equal(fs.statSync(path.join(stateDir, SETTINGS_FILE)).mode & 0o777, 0o600);

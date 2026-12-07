@@ -77,6 +77,12 @@ async function send(routes: Routes): Promise<Job> {
   return ended(routes, (started.body as { job: Job }).job.id);
 }
 
+/** The kinds of what cchand wrote to the server's events, for the bot. */
+const moves = (s: Setup): string[] => {
+  const file = path.join(serverPaths(s.home).state, 'events.jsonl');
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => String((JSON.parse(line) as { kind: string }).kind)) : [];
+};
+
 const laptopLog = (s: Setup): string[] => fs.readFileSync(path.join(s.l.stateDir, 'client.log'), 'utf8').trim().split('\n').map((line) => String((JSON.parse(line) as { method: string }).method));
 
 test('send: the session runs on the server, and only then is it recorded as away on the laptop', async () => {
@@ -91,6 +97,7 @@ test('send: the session runs on the server, and only then is it recorded as away
     assert.ok(s.tmux.some((a) => a[0] === 'new-session'));
     assert.equal((await readHandoff({ stateDir: s.l.stateDir, id }))?.host, 'droplet');
     assert.deepEqual(laptopLog(s), ['get-session', 'get-code', 'confirm-handoff']);
+    assert.deepEqual(moves(s), ['handed']);
 
     const again = await send(s.routes);
     assert.deepEqual([again.state, again.failure?.reason], ['failed', 'already_here']);
@@ -123,6 +130,7 @@ test('send: when the laptop wrote the session meanwhile, what started on the ser
     assert.deepEqual([job.state, job.failure?.reason, job.steps[3]?.state], ['failed', 'changed_here', 'failed']);
     assert.ok(s.tmux.some((a) => a[0] === 'kill-session' && a[2] === `=cchand-${id}`), 'claude is stopped');
     assert.ok(!fs.existsSync(serverPaths(s.home).workOf(id)), 'the worktree is gone');
+    assert.deepEqual(moves(s), [], 'a send the laptop did not confirm is not told as handed');
     assert.equal(await readHandoff({ stateDir: s.l.stateDir, id }), null);
   } finally {
     await s.close();
@@ -187,6 +195,7 @@ test('bring back: the transcript and the server\'s work reach the laptop, and th
     assert.equal(git(s.l.repo, 'show', `handoff/${id}:pkg/server.txt`), 'from the server');
     assert.equal(await readHandoff({ stateDir: s.l.stateDir, id }), null);
     assert.ok(!fs.existsSync(serverPaths(s.home).workOf(id)));
+    assert.deepEqual(moves(s), ['handed', 'returned']);
   } finally {
     await s.close();
   }
@@ -204,6 +213,7 @@ test('bring back: when both copies went on, the laptop keeps both and names the 
     assert.deepEqual([job.result?.['outcome'], job.result?.['writtenHereAfterHandoff']], ['forked', true]);
     assert.ok(parseSessionId(job.result?.['forkId']) !== null && job.result?.['forkId'] !== id);
     assert.match(fs.readFileSync(s.l.transcript, 'utf8'), /"n":"laptop"/, 'the laptop copy is as it was');
+    assert.deepEqual(moves(s), ['handed', 'conflict']);
   } finally {
     await s.close();
   }

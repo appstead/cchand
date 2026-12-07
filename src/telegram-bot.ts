@@ -106,6 +106,14 @@ export class TelegramBot {
     }).catch((e: unknown) => this.#a.log(`cchand telegram: ${(e as Error).message}`));
   }
 
+  /** Tells the paired person, with a button to the session while the Mini App is reachable; no one paired, nothing sent. */
+  async notify({ text, session }: { text: string; session?: string }): Promise<void> {
+    const owner = await this.#owner();
+    if (owner === null) return;
+    const url = this.#app === null ? null : session === undefined ? this.#app : `${this.#app}/?session=${session}`;
+    await this.#send(owner.chatId, text, url === null ? {} : { reply_markup: { inline_keyboard: [[{ text: 'Open', web_app: { url } }]] } });
+  }
+
   /** Settled: every change so far made (tests wait on it). */
   get idle(): Promise<void> {
     return this.#queue;
