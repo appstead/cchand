@@ -6,6 +6,7 @@ import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import * as path from 'node:path';
 import { isPrivateListen } from '../src/commands.js';
+import type { Runner } from '../src/exec.js';
 import { isOwnHost, serveWeb } from '../src/web.js';
 import { webRoutes } from '../src/web-api.js';
 import { createPairing, deviceOf, DEVICES_FILE, PAIRING_FILE, PAIRING_TRIES, PAIRING_TTL_MS, redeemPairing } from '../src/web-auth.js';
@@ -93,9 +94,11 @@ function request({ port, method = 'GET', path: p, headers = {}, body }: { port: 
 
 async function web(): Promise<{ port: number; stateDir: string; close: () => Promise<void> }> {
   const stateDir = tmp('web-state');
-  const server = await serveWeb({ stateDir, listen: '127.0.0.1', port: 0, routes: webRoutes(), nowMs: () => NOW });
+  const server = await serveWeb({ stateDir, listen: '127.0.0.1', port: 0, routes: webRoutes({ home: stateDir, runner: none, claudeRunner: none, laptopSocket: path.join(stateDir, 'laptop.sock'), nowMs: () => NOW }), nowMs: () => NOW });
   return { port: (server.address() as AddressInfo).port, stateDir, close: () => new Promise((resolve) => server.close(() => resolve())) };
 }
+
+const none: Runner = { run: async () => ({ code: 127, stdout: '', stderr: '' }) };
 
 const change = { 'x-cchand': '1', 'content-type': 'application/json' };
 

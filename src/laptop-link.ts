@@ -19,9 +19,9 @@ export type LinkFailure = { ok: false; reason: string; message: string };
 type Answer = { kind: 'json'; status: number; body: unknown } | { kind: 'parcel'; meta: unknown };
 
 /** One request to the laptop: JSON or a parcel out, JSON or a parcel (read into `into`) back. */
-function call({ socket, method, send, into, allowed }: { socket: string; method: Method; send: { json: object } | { parcel: { meta: object; dir: string; paths: string[] } }; into?: string; allowed?: (p: string) => boolean }): Promise<Answer | LinkFailure> {
+function call({ socket, method, send, into, allowed, timeoutMs = TIMEOUT_MS }: { socket: string; method: Method; send: { json: object } | { parcel: { meta: object; dir: string; paths: string[] } }; into?: string; allowed?: (p: string) => boolean; timeoutMs?: number }): Promise<Answer | LinkFailure> {
   return new Promise((resolve) => {
-    const req = http.request({ socketPath: socket, method: 'POST', path: `/${method}`, timeout: TIMEOUT_MS }, (res) => {
+    const req = http.request({ socketPath: socket, method: 'POST', path: `/${method}`, timeout: timeoutMs }, (res) => {
       void (async () => {
         if (res.headers['content-type'] === 'application/x-cchand-parcel') {
           if (into === undefined || allowed === undefined) return resolve({ ok: false, reason: 'unexpected_parcel', message: `the laptop answered ${method} with files` });
@@ -42,7 +42,7 @@ function call({ socket, method, send, into, allowed }: { socket: string; method:
         }
       })().catch((e: unknown) => resolve({ ok: false, reason: 'link', message: e instanceof Error ? e.message : String(e) }));
     });
-    req.on('timeout', () => req.destroy(new Error(`no answer to ${method} in ${TIMEOUT_MS / 60_000} minutes`)));
+    req.on('timeout', () => req.destroy(new Error(`no answer to ${method} in ${Math.round(timeoutMs / 1000)} s`)));
     req.on('error', (e) => resolve({ ok: false, reason: 'not_connected', message: `the laptop is not connected: ${e.message}` }));
     if ('json' in send) req.end(JSON.stringify(send.json));
     else writeParcel({ out: req, ...send.parcel }).catch((e: unknown) => req.destroy(e instanceof Error ? e : new Error(String(e))));
@@ -57,8 +57,9 @@ function failureOf(a: Answer, method: Method): LinkFailure {
   return { ok: false, reason: 'bad_answer', message: `the laptop's answer to ${method} is not one cchand reads` };
 }
 
-export async function laptopList({ socket }: { socket: string }): Promise<{ ok: true; sessions: unknown[] } | LinkFailure> {
-  const a = await call({ socket, method: 'list', send: { json: {} } });
+/** The laptop's sessions, as it sends them (unchecked). A list is quick, so the wait is short: a dead tunnel says so soon. */
+export async function laptopList({ socket, timeoutMs = 15_000 }: { socket: string; timeoutMs?: number }): Promise<{ ok: true; sessions: unknown[] } | LinkFailure> {
+  const a = await call({ socket, method: 'list', send: { json: {} }, timeoutMs });
   if ('ok' in a) return a;
   if (a.kind === 'json' && a.status === 200 && typeof a.body === 'object' && a.body !== null && 'sessions' in a.body && Array.isArray(a.body.sessions)) return { ok: true, sessions: a.body.sessions };
   return failureOf(a, 'list');

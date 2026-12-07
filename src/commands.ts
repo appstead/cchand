@@ -11,7 +11,8 @@ import { accept, release, releaseDone } from './server.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 import { claudeDir } from './sessions.js';
 import { serveWeb } from './web.js';
-import { webRoutes } from './web-api.js';
+import { claudeRunnerFor, webRoutes } from './web-api.js';
+import { laptopSocket } from './laptop-link.js';
 import { createPairing, PAIRING_TTL_MS } from './web-auth.js';
 
 export interface Io {
@@ -199,7 +200,8 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
   if (flags.positional.length > 0 || typeof listen !== 'string' || !isPrivateListen(listen)) return (io.err('--listen takes 127.0.0.1, ::1 or a Tailscale address; the UI never listens publicly\n'), 2);
   if (!(port >= 1 && port <= 65535)) return (io.err('--port takes a number from 1 to 65535\n'), 2);
   const stateDir = stateOf(io);
-  const server = await serveWeb({ stateDir, listen, port, routes: webRoutes(), nowMs: Date.now });
+  const routes = webRoutes({ home: io.home, runner: localRunner, claudeRunner: claudeRunnerFor(io.home), laptopSocket: laptopSocket(stateDir), nowMs: Date.now });
+  const server = await serveWeb({ stateDir, listen, port, routes, nowMs: Date.now });
   const shown = listen.includes(':') ? `[${listen}]` : listen;
   io.out(`cchand UI: http://${shown}:${port}\n`);
   if (listen === '127.0.0.1' || listen === '::1' || listen === 'localhost') io.out(`  from the laptop: ssh -N -L ${port}:${listen === '::1' ? '[::1]' : '127.0.0.1'}:${port} <this host>, then http://localhost:${port}\n`);
