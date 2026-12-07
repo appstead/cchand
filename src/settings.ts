@@ -297,6 +297,36 @@ async function readSettings(file: string): Promise<{ settings: Record<string, un
   return isRecord(parsed) ? { settings: parsed, mode: stat.mode & 0o777 } : 'bad';
 }
 
+interface HooksPlan {
+  added: number;
+  /** Writes `settings.json` when anything was added; the copy of the old one it kept, if there was one. */
+  write(stamp: number): Promise<string | null>;
+}
+
+/** Hooks merged into this machine's `settings.json`, read and checked now and written later; 'bad' when it cannot be read. */
+async function planHooks({ dir, hooks: incoming }: { dir: string; hooks: Hooks }): Promise<HooksPlan | 'bad'> {
+  const file = path.join(dir, SETTINGS);
+  const read = await readSettings(file);
+  if (read === 'bad') return 'bad';
+  const current = read?.settings ?? {};
+  const here = current['hooks'] === undefined ? {} : parseHooks(current['hooks']);
+  if (here === null) return 'bad';
+  const { hooks, added } = mergeHooks({ here, incoming });
+  return {
+    added,
+    write: async (stamp) => {
+      if (added === 0) return null;
+      let kept: string | null = null;
+      if (read !== null) {
+        await fs.promises.copyFile(file, `${file}.bak-${stamp}`);
+        kept = `${SETTINGS}.bak-${stamp}`;
+      }
+      await writeAtomic({ target: file, data: `${JSON.stringify({ ...current, hooks }, null, 2)}\n`, mode: read?.mode ?? 0o600 });
+      return kept;
+    },
+  };
+}
+
 /**
  * Puts the settings that arrived into this machine's Claude folder. Everything is checked before the first write: each
  * file against its hash, each place for a link in the way, `settings.json` for being readable. A file that differs is
@@ -313,17 +343,8 @@ export async function applySettings({ claudeDir, source, manifest, now = Date.no
     if (await inTheWay({ dir, rel: file.path })) return { ok: false, reason: 'in_the_way', path: file.path };
     incoming.push({ file, data });
   }
-  const settingsFile = path.join(dir, SETTINGS);
-  let merged: { settings: Record<string, unknown>; mode: number; added: number; existed: boolean } | null = null;
-  if (manifest.hooks !== null) {
-    const read = await readSettings(settingsFile);
-    if (read === 'bad') return { ok: false, reason: 'bad_settings', path: SETTINGS };
-    const current = read?.settings ?? {};
-    const here = current['hooks'] === undefined ? {} : parseHooks(current['hooks']);
-    if (here === null) return { ok: false, reason: 'bad_settings', path: SETTINGS };
-    const { hooks, added } = mergeHooks({ here, incoming: manifest.hooks });
-    merged = { settings: { ...current, hooks }, mode: read?.mode ?? 0o600, added, existed: read !== null };
-  }
+  const hooks = manifest.hooks === null ? null : await planHooks({ dir, hooks: manifest.hooks });
+  if (hooks === 'bad') return { ok: false, reason: 'bad_settings', path: SETTINGS };
 
   const stamp = now();
   const written: string[] = [];
@@ -345,12 +366,7 @@ export async function applySettings({ claudeDir, source, manifest, now = Date.no
     await writeAtomic({ target, data, mode });
     written.push(file.path);
   }
-  if (merged !== null && merged.added > 0) {
-    if (merged.existed) {
-      await fs.promises.copyFile(settingsFile, `${settingsFile}.bak-${stamp}`);
-      kept.push(`${SETTINGS}.bak-${stamp}`);
-    }
-    await writeAtomic({ target: settingsFile, data: `${JSON.stringify(merged.settings, null, 2)}\n`, mode: merged.mode });
-  }
-  return { ok: true, written, unchanged, kept, hooksAdded: merged?.added ?? 0 };
+  const keptSettings = await hooks?.write(stamp);
+  if (keptSettings) kept.push(keptSettings);
+  return { ok: true, written, unchanged, kept, hooksAdded: hooks?.added ?? 0 };
 }
