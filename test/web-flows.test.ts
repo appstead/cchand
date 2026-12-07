@@ -224,3 +224,18 @@ test('bring back: without the laptop, or while claude writes, nothing is stopped
     await s.close().catch(() => undefined);
   }
 });
+
+test('pane and reply: only for a session that runs here; anything else is not found', async () => {
+  const s = await setup();
+  try {
+    for (const q of ['', 'id=../etc', `id=${id}`]) assert.equal((await call({ routes: s.routes, key: 'GET /api/pane', query: q })).status, 404, q);
+    assert.equal((await call({ routes: s.routes, key: 'POST /api/reply', body: { id, text: 'hi' } })).status, 404);
+    await send(s.routes);
+    assert.equal((await call({ routes: s.routes, key: 'GET /api/pane', query: `id=${id}` })).status, 200);
+    const replied = await call({ routes: s.routes, key: 'POST /api/reply', body: { id, text: 'use a mock' } });
+    assert.equal(replied.status, 409, 'the fake tmux says the session is not running');
+    assert.equal((await call({ routes: s.routes, key: 'POST /api/reply', body: { id, text: 'a\nb' } })).status, 400);
+  } finally {
+    await s.close();
+  }
+});

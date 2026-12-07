@@ -1,9 +1,11 @@
 // The web UI's API calls, each a thin step over what the CLI already does.
+import * as fs from 'node:fs';
 import { cancelLogin, finishLogin, startLogin } from './claude-login.js';
 import { exec, type Runner } from './exec.js';
 import { laptopList } from './laptop-link.js';
 import { checkReadiness, type Readiness } from './readiness.js';
-import { parseSessionId } from './session-id.js';
+import { parseSessionId, type SessionId } from './session-id.js';
+import { paneTail, typeReply } from './tmux.js';
 import { BRING_BACK_STEPS, bringBackWork, SEND_STEPS, sendWork } from './web-flows.js';
 import { Jobs } from './web-jobs.js';
 import { serverPaths } from './server-paths.js';
@@ -46,6 +48,17 @@ export function webRoutes(ctx: WebContext): Routes {
 
   const jobs = new Jobs({ nowMs: ctx.nowMs, log: ctx.log });
   const flow = { home: ctx.home, runner: ctx.runner, laptopSocket: ctx.laptopSocket, cli: ctx.cli, ready, nowMs: ctx.nowMs, pause: ctx.pause };
+
+  /** A session that runs here (it has a worktree): the only ones whose pane the page may see or type into. */
+  const hereId = async (value: unknown): Promise<SessionId | null> => {
+    const id = parseSessionId(value);
+    if (id === null) return null;
+    return fs.promises.access(serverPaths(ctx.home).workOf(id)).then(
+      () => id,
+      () => null,
+    );
+  };
+  const notHere = { status: 404, body: { ok: false, reason: 'not_here', message: 'no such session on the server' } };
 
   /** Starts a send or a bring-back of the session the body names; one job per session at a time. */
   const move = async ({ kind, body }: { kind: 'send' | 'bring-back'; body: unknown }): Promise<ApiReply> => {
@@ -93,6 +106,21 @@ export function webRoutes(ctx: WebContext): Routes {
     'POST /api/claude/login/cancel': async () => {
       await cancelLogin({ runner: ctx.runner });
       return { status: 200, body: { ok: true } };
+    },
+
+    'GET /api/pane': async ({ query }) => {
+      const id = await hereId(query.get('id'));
+      if (id === null) return notHere;
+      const tail = await paneTail({ runner: ctx.runner, id });
+      return { status: 200, body: { ok: true, running: tail !== null, tail: tail ?? '' } };
+    },
+
+    'POST /api/reply': async ({ body }) => {
+      const rec = typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
+      const id = await hereId(rec['id']);
+      if (id === null) return notHere;
+      const r = await typeReply({ runner: ctx.runner, id, text: typeof rec['text'] === 'string' ? rec['text'] : '' });
+      return r.ok ? { status: 200, body: { ok: true } } : { status: r.reason === 'bad_text' ? 400 : 409, body: r };
     },
 
     'GET /api/job': async ({ query }) => {

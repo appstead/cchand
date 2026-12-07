@@ -3,7 +3,7 @@ import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import type { ExecResult, Runner } from '../src/exec.js';
 import { parseSessionId } from '../src/session-id.js';
-import { acceptTrust, attachCommand, startInTmux } from '../src/tmux.js';
+import { acceptTrust, attachCommand, paneTail, startInTmux, TAIL_LINES, typeReply } from '../src/tmux.js';
 
 const id = parseSessionId('a674947e-59dc-49d6-9e65-d665e9ae4821');
 assert.ok(id);
@@ -101,4 +101,45 @@ test('acceptTrust: no prompt in time, or no pane at all, sends nothing', async (
   const gone = paneTmux({ panes: [null] });
   assert.equal(await acceptTrust({ runner: gone, id, worktree: WORK, pause }), 'ended');
   assert.deepEqual([...quiet.keys, ...gone.keys], []);
+});
+
+/** A tmux with the session running or not, that records what it was asked. */
+function sessionTmux({ running, pane = '' }: { running: boolean; pane?: string }): Runner & { asked: string[][] } {
+  const asked: string[][] = [];
+  return {
+    asked,
+    run: async (_c, args) => {
+      asked.push([...args]);
+      if (!running) return { code: 1, stdout: '', stderr: "can't find session" };
+      return { code: 0, stdout: args[0] === 'capture-pane' ? pane : '', stderr: '' };
+    },
+  };
+}
+
+test('typeReply: one line is typed as it is, then Enter; a key name in it stays text', async () => {
+  const t = sessionTmux({ running: true });
+  assert.deepEqual(await typeReply({ runner: t, id, text: 'use a mock; then Enter C-c' }), { ok: true });
+  assert.deepEqual(t.asked.slice(1), [
+    ['send-keys', '-t', `=${NAME}:`, '-l', 'use a mock; then Enter C-c'],
+    ['send-keys', '-t', `=${NAME}:`, 'Enter'],
+  ]);
+});
+
+test('typeReply: text that would press keys (newline, Escape, Ctrl-C), empty or too long text is refused unsent', async () => {
+  for (const text of ['yes\nrm -rf ~', 'a\u001b[A', 'stop\u0003', 'tab\there', '', '   ', 'x'.repeat(4001)]) {
+    const t = sessionTmux({ running: true });
+    const r = await typeReply({ runner: t, id, text });
+    assert.deepEqual([r.ok, !r.ok && r.reason, t.asked.length], [false, 'bad_text', 0], JSON.stringify(text));
+  }
+  const off = sessionTmux({ running: false });
+  const r = await typeReply({ runner: off, id, text: 'hello' });
+  assert.deepEqual([r.ok, !r.ok && r.reason], [false, 'not_running']);
+});
+
+test('paneTail: the last lines of the pane; nothing when the session does not run', async () => {
+  const pane = Array.from({ length: TAIL_LINES + 20 }, (_, i) => `line ${i}`).join('\n') + '\n\n   \n';
+  const tail = await paneTail({ runner: sessionTmux({ running: true, pane }), id });
+  assert.ok(tail !== null);
+  assert.deepEqual([tail.split('\n').length, tail.split('\n').at(-1)], [TAIL_LINES, `line ${TAIL_LINES + 19}`]);
+  assert.equal(await paneTail({ runner: sessionTmux({ running: false }), id }), null);
 });

@@ -78,3 +78,33 @@ export async function acceptTrust({ runner, id, worktree, pause, tries = 20 }: {
   }
   return 'no_prompt';
 }
+
+/** The most of a pane the page is shown: its last lines, as the terminal draws them. */
+export const TAIL_LINES = 80;
+const MAX_TAIL_BYTES = 64 * 1024;
+const MAX_REPLY = 4000;
+
+/** The last lines of the session's pane, or null when it does not run. */
+export async function paneTail({ runner, id }: { runner: Runner; id: SessionId }): Promise<string | null> {
+  const r = await runner.run('tmux', ['capture-pane', '-p', '-J', '-S', `-${TAIL_LINES}`, '-t', `=${tmuxName(id)}:`]);
+  if (r.code !== 0) return null;
+  const lines = r.stdout.replace(/\s+$/, '').split('\n').slice(-TAIL_LINES).join('\n');
+  return lines.length > MAX_TAIL_BYTES ? lines.slice(-MAX_TAIL_BYTES) : lines;
+}
+
+export type ReplyResult = { ok: true } | { ok: false; reason: 'bad_text' | 'not_running'; message: string };
+
+/**
+ * Types one line of text into the session and presses Enter, as the user would at the terminal. A control character
+ * would be a key (Escape, Ctrl-C, a second Enter), so text with one is refused, not cleaned.
+ */
+export async function typeReply({ runner, id, text }: { runner: Runner; id: SessionId; text: string }): Promise<ReplyResult> {
+  if (text.trim() === '' || text.length > MAX_REPLY || /[\u0000-\u001f\u007f-\u009f]/.test(text)) return { ok: false, reason: 'bad_text', message: `one line of text, at most ${MAX_REPLY} characters` };
+  const target = `=${tmuxName(id)}:`;
+  if ((await runner.run('tmux', ['has-session', '-t', `=${tmuxName(id)}`])).code !== 0) return { ok: false, reason: 'not_running', message: 'the session does not run on the server' };
+  // `-l`: typed as it is; a word like "Enter" or "C-c" in the text stays text.
+  const typed = await runner.run('tmux', ['send-keys', '-t', target, '-l', text]);
+  if (typed.code !== 0) return { ok: false, reason: 'not_running', message: 'the session does not run on the server' };
+  await runner.run('tmux', ['send-keys', '-t', target, 'Enter']);
+  return { ok: true };
+}
