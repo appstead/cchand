@@ -73,9 +73,19 @@ test('serverSessions: a session handed here, its repo, and the question it waits
   await appendEvent({ stateDir: serverPaths(home).state, event: { at: new Date(OLD + 1000).toISOString(), session: A, kind: 'needs-answer', message: 'Allow running `terraform plan`?' } });
   const [s, ...rest] = await serverSessions({ home, runner: tmuxWith([`cchand-${A}`, 'other']), nowMs: NOW });
   assert.equal(rest.length, 0);
-  assert.deepEqual(s, { id: A, repo: 'app', cwd: serverPaths(home).workOf(A), mtimeMs: OLD, state: 'waiting', question: 'Allow running `terraform plan`?' });
+  assert.deepEqual(s, { id: A, repo: 'app', cwd: serverPaths(home).workOf(A), mtimeMs: OLD, state: 'waiting', writing: false, question: 'Allow running `terraform plan`?' });
   assert.equal((await serverSessions({ home, runner: tmuxWith([]), nowMs: NOW }))[0]?.state, 'stopped');
   assert.deepEqual(await serverSessions({ home: tmp('empty-home'), runner: tmuxWith([]), nowMs: NOW }), []);
+});
+
+test('serverSessions: written a moment ago it is writing, whether it waits or its tmux ended, as a bring-back sees it', async () => {
+  const home = serverWith({ id: A, mtimeMs: NOW - 30_000 });
+  await appendEvent({ stateDir: serverPaths(home).state, event: { at: new Date(NOW - 29_000).toISOString(), session: A, kind: 'needs-answer', message: 'Go on?' } });
+  const waits = (await serverSessions({ home, runner: tmuxWith([`cchand-${A}`]), nowMs: NOW }))[0];
+  assert.deepEqual([waits?.state, waits?.writing], ['waiting', true]);
+  const ended = (await serverSessions({ home, runner: tmuxWith([]), nowMs: NOW }))[0];
+  assert.deepEqual([ended?.state, ended?.writing], ['stopped', true]);
+  assert.equal((await serverSessions({ home, runner: tmuxWith([]), nowMs: NOW + 2 * 60_000 }))[0]?.writing, false);
 });
 
 test('mergeSessions: a session here shows once, with the laptop cwd; others by their laptop state, newest first', () => {
@@ -84,10 +94,10 @@ test('mergeSessions: a session here shows once, with the laptop cwd; others by t
     { id: B, cwd: '/Users/u/web', mtimeMs: NOW - 1000, active: true, handedTo: null },
     { id: C, cwd: null, mtimeMs: OLD - 9000, active: false, handedTo: 'other-host' },
   ];
-  const server: ServerSession[] = [{ id: A, repo: 'app', cwd: '/srv/work', mtimeMs: OLD, state: 'waiting', question: 'Go on?' }];
+  const server: ServerSession[] = [{ id: A, repo: 'app', cwd: '/srv/work', mtimeMs: OLD, state: 'waiting', writing: true, question: 'Go on?' }];
   assert.deepEqual(mergeSessions({ laptop, server }), [
     { id: B, where: 'laptop', state: 'active', project: 'web', cwd: '/Users/u/web', updatedAt: new Date(NOW - 1000).toISOString() },
-    { id: A, where: 'server', state: 'waiting', project: 'app', cwd: '/Users/u/app', updatedAt: new Date(OLD).toISOString(), question: 'Go on?' },
+    { id: A, where: 'server', state: 'waiting', writing: true, project: 'app', cwd: '/Users/u/app', updatedAt: new Date(OLD).toISOString(), question: 'Go on?' },
     { id: C, where: 'laptop', state: 'handed', project: null, cwd: null, updatedAt: new Date(OLD - 9000).toISOString(), handedTo: 'other-host' },
   ]);
   assert.deepEqual(mergeSessions({ laptop: null, server }).map((r) => [r.id, r.cwd]), [[A, '/srv/work']]);

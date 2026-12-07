@@ -26,6 +26,8 @@ export interface ServerSession {
   cwd: string | null;
   mtimeMs: number;
   state: ServerState;
+  /** Written within ACTIVE_WITHIN_MS: a bring-back is refused until it settles, whatever the state. */
+  writing: boolean;
   /** What Claude asks, when it waits. */
   question?: string;
 }
@@ -42,6 +44,8 @@ export interface SessionRow {
   updatedAt: string;
   question?: string;
   handedTo?: string;
+  /** For a session here: see ServerSession.writing. */
+  writing?: boolean;
 }
 
 /** The most rows one list holds; the newest are kept. */
@@ -106,8 +110,9 @@ export async function serverSessions({ home, runner, nowMs }: { home: string; ru
     const t = transcripts.get(id);
     const mtimeMs = t?.mtimeMs ?? 0;
     const event = events.get(id);
-    const state = serverState({ alive: alive.has(tmuxName(id)), active: t !== undefined && isActive({ session: t, nowMs }), event, mtimeMs });
-    const row: ServerSession = { id, repo: await repoOfWorktree(paths.workOf(id)), cwd: t?.cwd ?? null, mtimeMs, state };
+    const writing = t !== undefined && isActive({ session: t, nowMs });
+    const state = serverState({ alive: alive.has(tmuxName(id)), active: writing, event, mtimeMs });
+    const row: ServerSession = { id, repo: await repoOfWorktree(paths.workOf(id)), cwd: t?.cwd ?? null, mtimeMs, state, writing };
     out.push(state === 'waiting' && event?.message !== undefined ? { ...row, question: event.message } : row);
   }
   return out;
@@ -122,7 +127,7 @@ export function mergeSessions({ laptop, server }: { laptop: readonly LaptopSessi
   const rows: SessionRow[] = server.map((s) => {
     const fromLaptop = onLaptop.get(s.id);
     const cwd = fromLaptop?.cwd ?? s.cwd;
-    const row: SessionRow = { id: s.id, where: 'server', state: s.state, project: s.repo ?? (cwd === null ? null : path.basename(cwd)), cwd, updatedAt: iso(s.mtimeMs) };
+    const row: SessionRow = { id: s.id, where: 'server', state: s.state, writing: s.writing, project: s.repo ?? (cwd === null ? null : path.basename(cwd)), cwd, updatedAt: iso(s.mtimeMs) };
     return s.question === undefined ? row : { ...row, question: s.question };
   });
   for (const l of laptop ?? []) {

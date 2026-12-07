@@ -281,6 +281,9 @@ function sendDialog(row) {
   );
 }
 
+// The server refuses a bring-back for two minutes after the transcript's last write (one writer at a time).
+const WRITING_HINT = 'It wrote to the session in the last two minutes: bring it back once that settles.';
+
 function bringBackDialog(row) {
   const connected = store.laptop?.connected === true;
   const m = modal(
@@ -289,7 +292,7 @@ function bringBackDialog(row) {
       'ul',
       { class: 'checks' },
       check(connected, 'Laptop connected'),
-      check(row.state !== 'running', 'Claude is not writing it', row.state === 'running' ? 'Let it finish first.' : null),
+      check(!row.writing, row.writing ? 'Claude is writing it' : 'Claude is not writing it', row.writing ? WRITING_HINT : null),
       check(null, "Claude stops on the server; its work comes as the branch handoff/<id>, your checkout untouched"),
       check(null, 'If the laptop copy was written meanwhile, both are kept: the server copy goes on under a new id'),
     ),
@@ -705,7 +708,7 @@ function phoneBringBack(id) {
     body: [
       changed,
       phoneCheck(connected, connected ? 'Laptop connected' : 'Laptop not connected', connected ? null : 'run npx cchand connect on it'),
-      phoneCheck(row.state !== 'running', row.state === 'running' ? 'Claude is writing it' : 'Claude is not writing it', row.state === 'running' ? 'let it finish first' : null),
+      phoneCheck(!row.writing, row.writing ? 'Claude is writing it' : 'Claude is not writing it', row.writing ? WRITING_HINT : null),
       phoneCheck(null, 'If the laptop copy changed too', 'both are kept: the laptop’s as it is, the server’s goes on as a new session'),
       el('p', { class: 'muted small' }, 'The code comes as the branch handoff/<id>; your checkout is untouched. Your old transcript is kept as a backup.'),
     ],
