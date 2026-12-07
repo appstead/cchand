@@ -1,4 +1,5 @@
 // The web UI's API calls, each a thin step over what the CLI already does.
+import { cancelLogin, finishLogin, startLogin } from './claude-login.js';
 import { exec, type Runner } from './exec.js';
 import { laptopList } from './laptop-link.js';
 import { checkReadiness, type Readiness } from './readiness.js';
@@ -23,6 +24,8 @@ export interface WebContext {
   nowMs: () => number;
   /** Where an unexpected failure of a job is told. */
   log: (line: string) => void;
+  /** Waits; tests pass one that returns at once. */
+  pause: (ms: number) => Promise<void>;
 }
 
 /** `claude` asked about its version and login takes a second or two; the answer is kept this long. */
@@ -71,6 +74,26 @@ export function webRoutes(ctx: WebContext): Routes {
     'POST /api/send': async ({ body }) => move({ kind: 'send', body }),
 
     'POST /api/bring-back': async ({ body }) => move({ kind: 'bring-back', body }),
+
+    'POST /api/claude/login': async () => {
+      const r = await startLogin({ runner: ctx.runner, claudeDir: serverPaths(ctx.home).claude, pause: ctx.pause });
+      return r.ok ? { status: 200, body: { ok: true, url: r.url } } : { status: 502, body: r };
+    },
+
+    'POST /api/claude/login/code': async ({ body }) => {
+      const code = typeof body === 'object' && body !== null && 'code' in body && typeof body.code === 'string' ? body.code : '';
+      const r = await finishLogin({ runner: ctx.runner, pause: ctx.pause, code });
+      if (!r.ok) return { status: r.reason === 'bad_code' ? 400 : 409, body: r };
+      readiness = null;
+      const claude = await ready();
+      if (claude.login.state === 'signed-in') return { status: 200, body: { ok: true, claude } };
+      return { status: 409, body: { ok: false, reason: 'not_signed_in', message: r.ended ? 'Claude did not take the code: start again for a new link' : 'Claude did not finish signing in within 30 seconds: start again', claude } };
+    },
+
+    'POST /api/claude/login/cancel': async () => {
+      await cancelLogin({ runner: ctx.runner });
+      return { status: 200, body: { ok: true } };
+    },
 
     'GET /api/job': async ({ query }) => {
       const job = jobs.get(query.get('id') ?? '');

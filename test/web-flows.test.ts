@@ -48,7 +48,7 @@ async function setup({ claude = signedIn, onStart = () => undefined }: { claude?
       return { code: args[0] === 'has-session' || args[0] === 'list-sessions' ? 1 : 0, stdout: '', stderr: '' };
     },
   };
-  const routes = webRoutes({ home, runner, claudeRunner: claude, laptopSocket: socket, cli: { node: '/usr/bin/node', script: '/opt/cchand/dist/src/cli.js' }, nowMs: () => NOW, log: () => undefined });
+  const routes = webRoutes({ home, runner, claudeRunner: claude, laptopSocket: socket, cli: { node: '/usr/bin/node', script: '/opt/cchand/dist/src/cli.js' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined });
   return { l, home, routes, tmux, close: () => new Promise((resolve) => client.close(() => resolve())) };
 }
 
