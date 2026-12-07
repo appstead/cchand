@@ -82,7 +82,7 @@ test('the server takes a session through the client, as a push brings it, and gi
     assert.ok(released.ok, JSON.stringify(released));
 
     const back = await returnSession({ socket: c.socket, id, dir: paths.outgoing(id) });
-    assert.deepEqual(back, { ok: true, outcome: 'updated', branch: `handoff/${id}` });
+    assert.deepEqual(back, { ok: true, outcome: 'updated', forkId: null, branch: `handoff/${id}`, writtenHereAfterHandoff: false });
     assert.equal(git(c.l.repo, 'show', `handoff/${id}:pkg/server.txt`), 'from the server');
     assert.match(fs.readFileSync(c.l.transcript, 'utf8'), /"n":3/);
     assert.equal(await readHandoff({ stateDir: c.l.stateDir, id }), null, 'back here: the handoff is over');

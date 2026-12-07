@@ -2,9 +2,9 @@
 // once the laptop confirms it; until then, and whenever it will not, the session is the laptop's and nothing runs here.
 import * as fs from 'node:fs';
 import type { Runner } from './exec.js';
-import { confirmHandoff, fetchSession } from './laptop-link.js';
+import { confirmHandoff, fetchSession, laptopList, returnSession } from './laptop-link.js';
 import type { Readiness } from './readiness.js';
-import { accept, releaseDone } from './server.js';
+import { accept, release, releaseDone } from './server.js';
 import { serverPaths } from './server-paths.js';
 import type { SessionId } from './session-id.js';
 import { stopTmux } from './tmux.js';
@@ -18,6 +18,7 @@ export interface FlowContext {
   /** node and cchand's script here, for the hooks of sessions that run here. */
   cli: { node: string; script: string };
   ready: () => Promise<Readiness>;
+  nowMs: () => number;
 }
 
 const exists = (p: string): Promise<boolean> => fs.promises.access(p).then(
@@ -69,5 +70,35 @@ export function sendWork({ ctx, id }: { ctx: FlowContext; id: SessionId }): JobW
       return { ok: false, reason: confirmed.reason, message };
     }
     return { ok: true, result: { cwd: accepted.cwd, tmux: accepted.tmux, attach: accepted.attach } };
+  };
+}
+
+export const BRING_BACK_STEPS = [
+  { key: 'laptop', label: 'Checking the laptop is connected' },
+  { key: 'release', label: 'Stopping Claude and saving the server\'s work' },
+  { key: 'return', label: 'Giving the code and the transcript to the laptop' },
+  { key: 'clean', label: 'Removing the session\'s checkout on the server' },
+] as const;
+
+/** Brings a session back to the laptop, as `pull` does; both versions are kept when the two copies split. */
+export function bringBackWork({ ctx, id }: { ctx: FlowContext; id: SessionId }): JobWork {
+  return async (step) => {
+    step('laptop');
+    // Asked first: claude is stopped next, and without the laptop the session would sit stopped with nowhere to go.
+    const listed = await laptopList({ socket: ctx.laptopSocket });
+    if (!listed.ok) return { ok: false, reason: 'laptop_offline', message: 'the laptop is not connected: run `npx cchand connect` there, then bring it back' };
+
+    step('release');
+    const released = await release({ home: ctx.home, id, runner: ctx.runner, nowMs: ctx.nowMs() });
+    if (!released.ok) return released;
+
+    step('return');
+    const back = await returnSession({ socket: ctx.laptopSocket, id, dir: serverPaths(ctx.home).outgoing(id) });
+    if (!back.ok) return { ...back, message: `${back.message}; claude is stopped here and the session waits on the server: bring it back again` };
+
+    step('clean');
+    await releaseDone({ home: ctx.home, id });
+    const { ok: _ok, ...result } = back;
+    return { ok: true, result: { ...result } };
   };
 }

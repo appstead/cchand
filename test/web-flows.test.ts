@@ -13,7 +13,7 @@ import type { ApiReply, Routes } from '../src/web.js';
 import { webRoutes } from '../src/web-api.js';
 import type { Device } from '../src/web-auth.js';
 import type { Job } from '../src/web-jobs.js';
-import { laptopWithSession, sessionLine, tmp } from './helpers.js';
+import { git, laptopWithSession, sessionLine, tmp } from './helpers.js';
 
 const parsed = parseSessionId('a674947e-59dc-49d6-9e65-d665e9ae4821');
 assert.ok(parsed);
@@ -149,5 +149,77 @@ test('send: one job per session at a time, and a session named by its id only', 
     await ended(s.routes, (first.body as { job: Job }).job.id);
   } finally {
     await s.close();
+  }
+});
+
+/** The session's transcript on the server, after a send. */
+function serverTranscript(home: string): string {
+  const projects = path.join(serverPaths(home).claude, 'projects');
+  const file = fs.readdirSync(projects).map((d) => path.join(projects, d, `${id}.jsonl`)).find((f) => fs.existsSync(f));
+  assert.ok(file);
+  return file;
+}
+
+/** Claude on the server wrote line `n` and a file, a while ago. */
+function workOnServer({ home, cwd, n }: { home: string; cwd: string; n: number }): void {
+  fs.writeFileSync(path.join(cwd, 'server.txt'), 'from the server\n');
+  const t = serverTranscript(home);
+  fs.appendFileSync(t, sessionLine({ id, n, cwd }));
+  fs.utimesSync(t, new Date(OLD), new Date(OLD));
+}
+
+async function bringBack(routes: Routes): Promise<Job> {
+  const started = await call({ routes, key: 'POST /api/bring-back', body: { id } });
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  return ended(routes, (started.body as { job: Job }).job.id);
+}
+
+test('bring back: the transcript and the server\'s work reach the laptop, and the server lets the session go', async () => {
+  const s = await setup();
+  try {
+    const sent = await send(s.routes);
+    workOnServer({ home: s.home, cwd: String(sent.result?.['cwd']), n: 3 });
+    const job = await bringBack(s.routes);
+    assert.equal(job.state, 'done', JSON.stringify(job.failure));
+    assert.deepEqual(job.result, { outcome: 'updated', forkId: null, branch: `handoff/${id}`, writtenHereAfterHandoff: false });
+    assert.match(fs.readFileSync(s.l.transcript, 'utf8'), /"n":3/);
+    assert.equal(git(s.l.repo, 'show', `handoff/${id}:pkg/server.txt`), 'from the server');
+    assert.equal(await readHandoff({ stateDir: s.l.stateDir, id }), null);
+    assert.ok(!fs.existsSync(serverPaths(s.home).workOf(id)));
+  } finally {
+    await s.close();
+  }
+});
+
+test('bring back: when both copies went on, the laptop keeps both and names the new id', async () => {
+  const s = await setup();
+  try {
+    const sent = await send(s.routes);
+    workOnServer({ home: s.home, cwd: String(sent.result?.['cwd']), n: 3 });
+    fs.appendFileSync(s.l.transcript, sessionLine({ id, n: 'laptop', cwd: '/x' }));
+    fs.utimesSync(s.l.transcript, new Date(OLD), new Date(OLD));
+    const job = await bringBack(s.routes);
+    assert.equal(job.state, 'done', JSON.stringify(job.failure));
+    assert.deepEqual([job.result?.['outcome'], job.result?.['writtenHereAfterHandoff']], ['forked', true]);
+    assert.ok(parseSessionId(job.result?.['forkId']) !== null && job.result?.['forkId'] !== id);
+    assert.match(fs.readFileSync(s.l.transcript, 'utf8'), /"n":"laptop"/, 'the laptop copy is as it was');
+  } finally {
+    await s.close();
+  }
+});
+
+test('bring back: without the laptop, or while claude writes, nothing is stopped on the server', async () => {
+  const s = await setup();
+  try {
+    await send(s.routes);
+    const busy = await bringBack(s.routes);
+    assert.deepEqual([busy.state, busy.failure?.reason], ['failed', 'active'], 'the transcript was just written');
+    await s.close();
+    const offline = await bringBack(s.routes);
+    assert.deepEqual([offline.state, offline.failure?.reason, offline.steps.map((x) => x.state)], ['failed', 'laptop_offline', ['failed', 'waiting', 'waiting', 'waiting']]);
+    assert.ok(!s.tmux.some((a) => a[0] === 'kill-session'), 'claude was never stopped');
+    assert.ok(fs.existsSync(serverPaths(s.home).workOf(id)));
+  } finally {
+    await s.close().catch(() => undefined);
   }
 });

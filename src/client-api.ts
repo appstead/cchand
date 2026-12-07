@@ -183,7 +183,8 @@ async function putSession(ctx: ClientContext, input: Readable): Promise<Reply> {
     if (!got.files.includes(TRANSCRIPT)) return refuse(400, 'bad_parcel', 'no transcript in the parcel');
     // Only under this machine's Claude folder, and never over a version: the old copy is kept, a split becomes a fork.
     const pulled = await pullTranscript({ claudeDir: ctx.claudeDir, stateDir: ctx.stateDir, id: known.id, cwd: known.cwd, source: path.join(got.dir, TRANSCRIPT) });
-    return { kind: 'json', status: 200, body: { ok: true, outcome: pulled.outcome.kind, writtenHereAfterHandoff: pulled.writtenHereAfterHandoff } };
+    const forkId = pulled.outcome.kind === 'forked' ? pulled.outcome.fork.id : null;
+    return { kind: 'json', status: 200, body: { ok: true, outcome: pulled.outcome.kind, forkId, writtenHereAfterHandoff: pulled.writtenHereAfterHandoff } };
   } finally {
     await fs.promises.rm(got.dir, { recursive: true, force: true });
   }

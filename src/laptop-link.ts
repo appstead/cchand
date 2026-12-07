@@ -6,7 +6,7 @@ import * as http from 'node:http';
 import * as path from 'node:path';
 import type { Method } from './client-api.js';
 import { readParcel, writeParcel } from './parcel.js';
-import type { SessionId } from './session-id.js';
+import { parseSessionId, type SessionId } from './session-id.js';
 import { isAllowedPath } from './settings.js';
 import { BUNDLE, parseTransferManifest, readTransfer, SETTINGS_DIR, TRANSCRIPT, writeManifest } from './transfer.js';
 
@@ -122,8 +122,23 @@ export async function confirmHandoff({ socket, id, transcriptSha256 }: { socket:
   return a.kind === 'json' && a.status === 200 ? { ok: true } : failureOf(a, 'confirm-handoff');
 }
 
+export type ReturnOutcome = 'created' | 'updated' | 'unchanged' | 'here-ahead' | 'forked';
+const OUTCOMES: readonly string[] = ['created', 'updated', 'unchanged', 'here-ahead', 'forked'];
+const isOutcome = (v: unknown): v is ReturnOutcome => typeof v === 'string' && OUTCOMES.includes(v);
+
+export interface Returned {
+  ok: true;
+  outcome: ReturnOutcome;
+  /** When the two copies split: the id the server's copy goes on under, on the laptop. */
+  forkId: SessionId | null;
+  /** The branch the server's work is on, in the laptop's repository; null when no code came. */
+  branch: string | null;
+  /** The laptop's copy was written after it was sent: two machines wrote the session. */
+  writtenHereAfterHandoff: boolean;
+}
+
 /** Gives the laptop what `release` packed in `dir`: the code first, then the transcript, which ends the handoff there. */
-export async function returnSession({ socket, id, dir }: { socket: string; id: SessionId; dir: string }): Promise<{ ok: true; outcome: unknown; branch: unknown } | LinkFailure> {
+export async function returnSession({ socket, id, dir }: { socket: string; id: SessionId; dir: string }): Promise<Returned | LinkFailure> {
   const read = await readTransfer({ dir, id });
   if (!read.ok) return { ok: false, reason: 'bad_transfer', message: read.message };
   const code = await call({ socket, method: 'put-code', send: { parcel: { meta: { id, head: read.manifest.code.head }, dir, paths: read.manifest.code.bundle ? [BUNDLE] : [] } } });
@@ -132,7 +147,11 @@ export async function returnSession({ socket, id, dir }: { socket: string; id: S
   const session = await call({ socket, method: 'put-session', send: { parcel: { meta: { id }, dir, paths: [TRANSCRIPT] } } });
   if ('ok' in session) return session;
   if (session.kind !== 'json' || session.status !== 200 || !isRecord(session.body)) return failureOf(session, 'put-session');
-  return { ok: true, outcome: session.body['outcome'], branch: code.body['branch'] };
+  const { outcome, forkId, writtenHereAfterHandoff } = session.body;
+  const branch = code.body['branch'];
+  if (!isOutcome(outcome) || (branch !== null && typeof branch !== 'string')) return { ok: false, reason: 'bad_answer', message: "the laptop's answer to put-session is not one cchand reads" };
+  const fork = forkId === null || forkId === undefined ? null : parseSessionId(forkId);
+  return { ok: true, outcome, forkId: fork, branch: branch === null ? null : branch.slice(0, 255), writtenHereAfterHandoff: writtenHereAfterHandoff === true };
 }
 
 export const laptopSocket = (stateDir: string): string => path.join(stateDir, 'laptop.sock');

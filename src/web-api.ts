@@ -3,10 +3,10 @@ import { exec, type Runner } from './exec.js';
 import { laptopList } from './laptop-link.js';
 import { checkReadiness, type Readiness } from './readiness.js';
 import { parseSessionId } from './session-id.js';
-import { SEND_STEPS, sendWork } from './web-flows.js';
+import { BRING_BACK_STEPS, bringBackWork, SEND_STEPS, sendWork } from './web-flows.js';
 import { Jobs } from './web-jobs.js';
 import { serverPaths } from './server-paths.js';
-import type { Routes } from './web.js';
+import type { ApiReply, Routes } from './web.js';
 import { mergeSessions, parseLaptopSessions, serverSessions } from './web-sessions.js';
 
 export interface WebContext {
@@ -42,8 +42,17 @@ export function webRoutes(ctx: WebContext): Routes {
   };
 
   const jobs = new Jobs({ nowMs: ctx.nowMs, log: ctx.log });
-  const flow = { home: ctx.home, runner: ctx.runner, laptopSocket: ctx.laptopSocket, cli: ctx.cli, ready };
-  const bad = (message: string) => ({ status: 400, body: { ok: false, reason: 'bad_request', message } });
+  const flow = { home: ctx.home, runner: ctx.runner, laptopSocket: ctx.laptopSocket, cli: ctx.cli, ready, nowMs: ctx.nowMs };
+
+  /** Starts a send or a bring-back of the session the body names; one job per session at a time. */
+  const move = async ({ kind, body }: { kind: 'send' | 'bring-back'; body: unknown }): Promise<ApiReply> => {
+    const id = typeof body === 'object' && body !== null && 'id' in body ? parseSessionId(body.id) : null;
+    if (id === null) return { status: 400, body: { ok: false, reason: 'bad_request', message: 'name the session by its id' } };
+    const running = jobs.runningFor(id);
+    if (running !== undefined) return { status: 409, body: { ok: false, reason: 'busy', message: 'this session is being moved already', job: running } };
+    const { job } = kind === 'send' ? jobs.start({ kind, session: id, steps: SEND_STEPS, work: sendWork({ ctx: flow, id }) }) : jobs.start({ kind, session: id, steps: BRING_BACK_STEPS, work: bringBackWork({ ctx: flow, id }) });
+    return { status: 202, body: { ok: true, job } };
+  };
 
   return {
     'GET /api/me': async ({ device }) => ({ status: 200, body: { ok: true, device: { id: device.id, name: device.name, pairedAt: device.pairedAt } } }),
@@ -59,14 +68,9 @@ export function webRoutes(ctx: WebContext): Routes {
       return { status: 200, body: { ok: true, laptop: laptop.ok ? { connected: true } : { connected: false, reason: laptop.reason }, sessions } };
     },
 
-    'POST /api/send': async ({ body }) => {
-      const id = typeof body === 'object' && body !== null && 'id' in body ? parseSessionId(body.id) : null;
-      if (id === null) return bad('name the session by its id');
-      const running = jobs.runningFor(id);
-      if (running !== undefined) return { status: 409, body: { ok: false, reason: 'busy', message: 'this session is being moved already', job: running } };
-      const { job } = jobs.start({ kind: 'send', session: id, steps: SEND_STEPS, work: sendWork({ ctx: flow, id }) });
-      return { status: 202, body: { ok: true, job } };
-    },
+    'POST /api/send': async ({ body }) => move({ kind: 'send', body }),
+
+    'POST /api/bring-back': async ({ body }) => move({ kind: 'bring-back', body }),
 
     'GET /api/job': async ({ query }) => {
       const job = jobs.get(query.get('id') ?? '');
