@@ -2,7 +2,9 @@
 // The `cchand` command. Each command is wired here as it is written; the others say so and exit with 2.
 import * as fs from 'node:fs';
 import * as os from 'node:os';
+import * as path from 'node:path';
 import { COMMANDS, parseArgs } from './cli-args.js';
+import { handleHook } from './hook.js';
 import { formatSessions } from './ls.js';
 import { claudeDir, listSessions } from './sessions.js';
 
@@ -12,6 +14,40 @@ Usage: cchand <command> [options]
 
 Commands: ${COMMANDS.join(', ')}
 `;
+
+/** A hook's input is a small JSON object; more than this is not one. */
+const MAX_HOOK_INPUT = 1024 * 1024;
+
+async function readStdin(limit: number): Promise<string | null> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    size += buf.length;
+    if (size > limit) return null;
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/** What Claude Code runs on a hook event. A failure is exit 1, which Claude Code treats as an error that holds nothing up. */
+async function hook(): Promise<number> {
+  try {
+    const input = await readStdin(MAX_HOOK_INPUT);
+    let payload: unknown = null;
+    try {
+      payload = input === null ? null : JSON.parse(input);
+    } catch {
+      payload = null;
+    }
+    const outcome = await handleHook({ payload, stateDir: path.join(os.homedir(), '.cchand'), nowMs: Date.now() });
+    process.stderr.write(outcome.stderr);
+    return outcome.exitCode;
+  } catch (e) {
+    process.stderr.write(`cchand hook: ${e instanceof Error ? e.message : String(e)}\n`);
+    return 1;
+  }
+}
 
 function version(): string {
   const pkg: unknown = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
@@ -34,6 +70,7 @@ async function main(argv: readonly string[]): Promise<number> {
         process.stdout.write(formatSessions({ sessions, nowMs: Date.now() }));
         return 0;
       }
+      if (parsed.command === 'hook') return hook();
       process.stderr.write(`cchand ${parsed.command}: not implemented yet\n`);
       return 2;
     case 'error':

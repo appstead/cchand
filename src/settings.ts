@@ -315,6 +315,13 @@ async function planHooks({ dir, hooks: incoming }: { dir: string; hooks: Hooks }
   };
 }
 
+/** Adds hooks to this machine's `settings.json`, keeping the old file beside it; nothing here is removed or changed. */
+export async function addHooks({ claudeDir, hooks, now = Date.now }: { claudeDir: string; hooks: Hooks; now?: () => number }): Promise<{ ok: true; added: number; kept: string | null } | { ok: false; reason: 'bad_settings' }> {
+  const plan = await planHooks({ dir: path.resolve(claudeDir), hooks });
+  if (plan === 'bad') return { ok: false, reason: 'bad_settings' };
+  return { ok: true, added: plan.added, kept: await plan.write(now()) };
+}
+
 /**
  * Puts the settings that arrived into this machine's Claude folder. Everything is checked before the first write: each
  * file against its hash, each place for a link in the way, `settings.json` for being readable. A file that differs is

@@ -3,7 +3,7 @@ import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { applySettings, collectSettings, parseManifest, type SettingsManifest } from '../src/settings.js';
+import { addHooks, applySettings, collectSettings, parseManifest, type SettingsManifest } from '../src/settings.js';
 import { tmp } from './helpers.js';
 
 // Built from parts, so this file is not itself a finding when the repository is scanned.
@@ -171,4 +171,15 @@ test('applySettings: a file that is not what the manifest says, a link in the wa
   put(s3, 'settings.json', '{ not json');
   assert.deepEqual(await applySettings({ claudeDir: s3, source: claude, manifest }), { ok: false, reason: 'bad_settings', path: 'settings.json' });
   assert.deepEqual(listing(s3), ['settings.json']);
+});
+
+test('addHooks: cchand hooks join those here once, and adding them again changes nothing', async () => {
+  const claude = path.join(tmp('server'), '.claude');
+  put(claude, 'settings.json', JSON.stringify({ hooks: { PreToolUse: [HOOK] } }));
+  const mine = { Stop: [{ hooks: [{ type: 'command', command: 'cchand hook', timeout: 10 }] }] };
+  assert.deepEqual(await addHooks({ claudeDir: claude, hooks: mine, now: () => 5 }), { ok: true, added: 1, kept: 'settings.json.bak-5' });
+  assert.deepEqual(JSON.parse(read(claude, 'settings.json')).hooks, { PreToolUse: [HOOK], ...mine });
+  assert.deepEqual(await addHooks({ claudeDir: claude, hooks: mine, now: () => 6 }), { ok: true, added: 0, kept: null });
+  const fresh = path.join(tmp('server'), '.claude');
+  assert.deepEqual(await addHooks({ claudeDir: fresh, hooks: mine }), { ok: true, added: 1, kept: null });
 });

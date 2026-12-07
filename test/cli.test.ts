@@ -42,3 +42,17 @@ test('cchand with an unknown command exits with 2 and shows the help', () => {
   assert.match(r.stderr, /unknown command: nope/);
   assert.match(r.stderr, /Usage: cchand/);
 });
+
+test('cchand hook reads the hook input on stdin; a handed-off session opening warns and exits with 2', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cchand-home-'));
+  const id = 'a674947e-59dc-49d6-9e65-d665e9ae4821';
+  const hook = (input: string) => spawnSync(process.execPath, [cli, 'hook'], { encoding: 'utf8', input, env: { ...process.env, HOME: home } });
+  const start = JSON.stringify({ session_id: id, hook_event_name: 'SessionStart', source: 'resume' });
+  assert.equal(hook(start).status, 0);
+  fs.mkdirSync(path.join(home, '.cchand', 'handoffs'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.cchand', 'handoffs', `${id}.json`), JSON.stringify({ id, host: 'droplet', sha256: 'a'.repeat(64), at: '2026-12-07T12:00:00Z' }));
+  const r = hook(start);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /handed to droplet/);
+  assert.equal(hook('not json').status, 0);
+});
