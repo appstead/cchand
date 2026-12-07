@@ -94,7 +94,7 @@ test('mergeSessions: a session here shows once, with the laptop cwd; others by t
 
 const device: Device = { id: 'd', sha256: '0'.repeat(64), name: 'test', pairedAt: new Date(NOW).toISOString() };
 
-test('GET /api/sessions: the laptop through its client and the sessions here; without the tunnel, the laptop is not connected', async () => {
+test('GET /api/sessions: the laptop through its client and the sessions here; without the tunnel, its last list, marked', async () => {
   const home = serverWith({ id: B, mtimeMs: OLD });
   const socket = path.join(home, '.cchand', 'laptop.sock');
   const routes = webRoutes({ home, runner: tmuxWith([`cchand-${B}`]), claudeRunner: tmuxWith([]), laptopSocket: socket, cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined });
@@ -118,6 +118,9 @@ test('GET /api/sessions: the laptop through its client and the sessions here; wi
   } finally {
     await new Promise((resolve) => client.close(resolve));
   }
+  const away = await call();
+  assert.deepEqual(away['laptop'], { connected: false, reason: 'not_connected', cachedAt: new Date(NOW).toISOString() }, 'the laptop gone, its last list stays, marked as from then');
+  assert.deepEqual((away['sessions'] as { id: string }[]).map((s) => s.id).sort(), [A, B]);
 });
 
 test('GET /api/status: Claude here is asked at most every 30 s; the laptop is connected or not', async () => {

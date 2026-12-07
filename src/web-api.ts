@@ -10,7 +10,7 @@ import { BRING_BACK_STEPS, bringBackWork, SEND_STEPS, sendWork } from './web-flo
 import { Jobs } from './web-jobs.js';
 import { serverPaths } from './server-paths.js';
 import type { ApiReply, Routes } from './web.js';
-import { mergeSessions, parseLaptopSessions, serverSessions } from './web-sessions.js';
+import { mergeSessions, parseLaptopSessions, serverSessions, type LaptopSession } from './web-sessions.js';
 
 export interface WebContext {
   /** The server user's home: cchand's folders are under it. */
@@ -47,6 +47,8 @@ export function webRoutes(ctx: WebContext): Routes {
   };
 
   const jobs = new Jobs({ nowMs: ctx.nowMs, log: ctx.log });
+  /** The laptop's sessions as it last listed them: while it is away, the page still shows them, marked as from then. */
+  let lastLaptop: { sessions: LaptopSession[]; at: number } | null = null;
   const flow = { home: ctx.home, runner: ctx.runner, laptopSocket: ctx.laptopSocket, cli: ctx.cli, ready, nowMs: ctx.nowMs, pause: ctx.pause };
 
   /** A session that runs here (it has a worktree): the only ones whose pane the page may see or type into. */
@@ -80,8 +82,11 @@ export function webRoutes(ctx: WebContext): Routes {
 
     'GET /api/sessions': async () => {
       const [laptop, server] = await Promise.all([laptopList({ socket: ctx.laptopSocket }), serverSessions({ home: ctx.home, runner: ctx.runner, nowMs: ctx.nowMs() })]);
-      const sessions = mergeSessions({ laptop: laptop.ok ? parseLaptopSessions(laptop.sessions) : null, server });
-      return { status: 200, body: { ok: true, laptop: laptop.ok ? { connected: true } : { connected: false, reason: laptop.reason }, sessions } };
+      if (laptop.ok) lastLaptop = { sessions: parseLaptopSessions(laptop.sessions), at: ctx.nowMs() };
+      const sessions = mergeSessions({ laptop: lastLaptop?.sessions ?? null, server });
+      if (laptop.ok) return { status: 200, body: { ok: true, laptop: { connected: true }, sessions } };
+      const cached = lastLaptop === null ? {} : { cachedAt: new Date(lastLaptop.at).toISOString() };
+      return { status: 200, body: { ok: true, laptop: { connected: false, reason: laptop.reason, ...cached }, sessions } };
     },
 
     'POST /api/send': async ({ body }) => move({ kind: 'send', body }),
