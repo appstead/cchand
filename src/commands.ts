@@ -10,6 +10,9 @@ import { shellQuote, sshRemote } from './remote.js';
 import { accept, release, releaseDone } from './server.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 import { claudeDir } from './sessions.js';
+import { serveWeb } from './web.js';
+import { webRoutes } from './web-api.js';
+import { createPairing, PAIRING_TTL_MS } from './web-auth.js';
 
 export interface Io {
   out(text: string): void;
@@ -167,6 +170,54 @@ export async function releaseCommand(args: readonly string[], io: Io): Promise<n
   if (id === 'bad' || id === null) return 2;
   const r = flags.options.has('--done') ? await releaseDone({ home: io.home, id }) : await release({ home: io.home, id, runner: localRunner, nowMs: Date.now() });
   return answer(io, r, r.ok);
+}
+
+export const DEFAULT_PORT = 7433;
+
+/**
+ * Where the UI may listen: loopback, or a Tailscale address (100.64.0.0/10, fd7a:115c:a1e0::/48). Never a wildcard
+ * or a public address: the page drives sessions and their code.
+ */
+export function isPrivateListen(address: string): boolean {
+  if (address === '127.0.0.1' || address === '::1' || address === 'localhost') return true;
+  const v4 = /^100\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(address);
+  if (v4 !== null) return v4.slice(1).every((n) => Number(n) <= 255) && Number(v4[1]) >= 64 && Number(v4[1]) <= 127;
+  return /^fd7a:115c:a1e0:[0-9a-f:]*$/i.test(address);
+}
+
+const stateOf = (io: Io): string => path.join(io.home, '.cchand');
+
+const codeLine = (code: string): string => `Pairing code: ${code} (one browser, within ${PAIRING_TTL_MS / 60_000} minutes)\n`;
+
+/** Runs the web UI until Ctrl-C, and prints a pairing code for the first browser. */
+export async function serve(args: readonly string[], io: Io): Promise<number> {
+  const flags = parseFlags(args, { '--listen': 'value', '--port': 'value' });
+  if (typeof flags === 'string') return (io.err(`${flags}\n`), 2);
+  const listen = flags.options.get('--listen') ?? '127.0.0.1';
+  const portText = flags.options.get('--port') ?? String(DEFAULT_PORT);
+  const port = typeof portText === 'string' && /^\d{1,5}$/.test(portText) ? Number(portText) : NaN;
+  if (flags.positional.length > 0 || typeof listen !== 'string' || !isPrivateListen(listen)) return (io.err('--listen takes 127.0.0.1, ::1 or a Tailscale address; the UI never listens publicly\n'), 2);
+  if (!(port >= 1 && port <= 65535)) return (io.err('--port takes a number from 1 to 65535\n'), 2);
+  const stateDir = stateOf(io);
+  const server = await serveWeb({ stateDir, listen, port, routes: webRoutes(), nowMs: Date.now });
+  const shown = listen.includes(':') ? `[${listen}]` : listen;
+  io.out(`cchand UI: http://${shown}:${port}\n`);
+  if (listen === '127.0.0.1' || listen === '::1' || listen === 'localhost') io.out(`  from the laptop: ssh -N -L ${port}:${listen === '::1' ? '[::1]' : '127.0.0.1'}:${port} <this host>, then http://localhost:${port}\n`);
+  io.out(codeLine(await createPairing({ stateDir, nowMs: Date.now() })));
+  io.out('A new code: cchand pair. Ctrl-C stops the UI.\n');
+  await new Promise<void>((resolve) => {
+    process.once('SIGINT', resolve);
+    process.once('SIGTERM', resolve);
+  });
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return 0;
+}
+
+/** A new pairing code for the running UI; the one before it stops working. */
+export async function pair(args: readonly string[], io: Io): Promise<number> {
+  if (args.length > 0) return (io.err('cchand pair takes no arguments\n'), 2);
+  io.out(codeLine(await createPairing({ stateDir: stateOf(io), nowMs: Date.now() })));
+  return 0;
 }
 
 export const realIo = (cli: { node: string; script: string }): Io => ({

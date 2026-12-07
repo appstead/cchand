@@ -6,7 +6,7 @@
   "type": "module",
   "engines": { "node": ">=22" },
   "bin": { "cchand": "dist/src/cli.js" },
-  "files": ["dist/src"],
+  "files": ["dist/src", "ui"],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
