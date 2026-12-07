@@ -18,7 +18,21 @@ Product scope and decisions: `PLAN.md`.
 
 ## Commands
 
-Not set up yet. Planned: `npm ci`, `npm run build | typecheck | lint | test`. **Gates** (to confirm when the package exists): typecheck, lint, test (`node --test`, one file: `node --test <file>`), build.
+Run from the repository root.
+
+| Command | Purpose |
+|---------|---------|
+| `npm ci` | Install dependencies (dev only: `typescript`, `@types/node`) |
+| `npm run build` | Compile `src/` to `dist/src` (what is published) |
+| `node dist/src/cli.js <command>` | Run the built CLI |
+
+**Gates**, in this order. No linter yet: the compiler's strict options are the lint.
+
+| Gate | Command |
+|------|---------|
+| typecheck | `npm run typecheck` |
+| test | `npm test` (compiles, then `node --test "dist/test/*.test.js"`) · one file: `npm run build && node --test dist/test/<name>.test.js` |
+| build | `npm run build` |
 
 ## Architecture
 
