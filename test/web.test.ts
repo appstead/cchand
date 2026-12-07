@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 import * as path from 'node:path';
 import { isPrivateListen } from '../src/commands.js';
 import type { Runner } from '../src/exec.js';
-import { isOwnHost, serveWeb } from '../src/web.js';
+import { cameThroughTunnel, isOwnHost, serveWeb } from '../src/web.js';
 import { webRoutes } from '../src/web-api.js';
 import { createPairing, deviceOf, DEVICES_FILE, PAIRING_FILE, PAIRING_TRIES, PAIRING_TTL_MS, redeemPairing } from '../src/web-auth.js';
 import { tmp } from './helpers.js';
@@ -92,9 +92,9 @@ function request({ port, method = 'GET', path: p, headers = {}, body }: { port: 
   });
 }
 
-async function web(): Promise<{ port: number; stateDir: string; close: () => Promise<void> }> {
+async function web({ publicHost = () => null }: { publicHost?: () => string | null } = {}): Promise<{ port: number; stateDir: string; close: () => Promise<void> }> {
   const stateDir = tmp('web-state');
-  const server = await serveWeb({ stateDir, listen: '127.0.0.1', port: 0, routes: webRoutes({ home: stateDir, runner: none, claudeRunner: none, laptopSocket: path.join(stateDir, 'laptop.sock'), cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined }), nowMs: () => NOW });
+  const server = await serveWeb({ stateDir, listen: '127.0.0.1', port: 0, routes: webRoutes({ home: stateDir, runner: none, claudeRunner: none, laptopSocket: path.join(stateDir, 'laptop.sock'), cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined }), nowMs: () => NOW, publicHost });
   return { port: (server.address() as AddressInfo).port, stateDir, close: () => new Promise((resolve) => server.close(() => resolve())) };
 }
 
@@ -162,6 +162,35 @@ test('web: a Host that is not this server (DNS rebinding), a large body and bad 
     assert.equal(big.status, 413);
     const bad = await request({ port: w.port, method: 'POST', path: '/api/pair', headers: change, body: '{nope' });
     assert.deepEqual([bad.status, bad.json()['reason']], [400, 'bad_json']);
+  } finally {
+    await w.close();
+  }
+});
+
+test('cameThroughTunnel: the tunnel\'s Host, or any header a proxy adds, marks a request as from outside', () => {
+  assert.ok(cameThroughTunnel({ headers: { host: 'Abc.trycloudflare.com' }, publicHost: 'abc.trycloudflare.com' }));
+  for (const h of ['x-forwarded-for', 'forwarded', 'cf-connecting-ip', 'x-real-ip', 'x-forwarded-host']) assert.ok(cameThroughTunnel({ headers: { host: 'localhost:7433', [h]: '1.2.3.4' }, publicHost: null }), h);
+  assert.ok(!cameThroughTunnel({ headers: { host: 'localhost:7433' }, publicHost: 'abc.trycloudflare.com' }));
+});
+
+test('web: through the tunnel the page is served, but pairing is refused and a paired cookie opens nothing', async () => {
+  let host: string | null = 'abc.trycloudflare.com';
+  const w = await web({ publicHost: () => host });
+  try {
+    const code = await createPairing({ stateDir: w.stateDir, nowMs: NOW });
+    const outside = { host: 'abc.trycloudflare.com', 'cf-connecting-ip': '203.0.113.9' };
+    assert.equal((await request({ port: w.port, path: '/', headers: outside })).status, 200);
+    const pairOutside = await request({ port: w.port, method: 'POST', path: '/api/pair', headers: { ...change, ...outside, origin: 'https://abc.trycloudflare.com' }, body: JSON.stringify({ code }) });
+    assert.deepEqual([pairOutside.status, pairOutside.json()['reason']], [403, 'local_only']);
+    // A proxy that names the loopback as the host is still outside.
+    const proxied = await request({ port: w.port, method: 'POST', path: '/api/pair', headers: { ...change, 'x-forwarded-for': '203.0.113.9' }, body: JSON.stringify({ code }) });
+    assert.deepEqual([proxied.status, proxied.json()['reason']], [403, 'local_only']);
+    const paired = await request({ port: w.port, method: 'POST', path: '/api/pair', headers: change, body: JSON.stringify({ code }) });
+    const cookie = String(paired.headers['set-cookie']).split(';')[0] ?? '';
+    assert.equal((await request({ port: w.port, path: '/api/me', headers: { cookie } })).status, 200);
+    assert.equal((await request({ port: w.port, path: '/api/me', headers: { ...outside, cookie } })).status, 401);
+    host = null;
+    assert.equal((await request({ port: w.port, path: '/', headers: { host: 'abc.trycloudflare.com' } })).status, 421, 'an old tunnel address is no way in');
   } finally {
     await w.close();
   }

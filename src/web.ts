@@ -55,6 +55,8 @@ export interface WebArgs {
   routes: Routes;
   nowMs: () => number;
   uiDir?: string;
+  /** The host of the tunnel's public address, while there is one. */
+  publicHost?: () => string | null;
 }
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -113,7 +115,19 @@ class BodyError extends Error {
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-export async function serveWeb({ stateDir, listen, port, routes, nowMs, uiDir = UI_DIR }: WebArgs): Promise<http.Server> {
+/** Headers a proxy or tunnel adds: a request with one came from outside, whatever `Host` it names. */
+const PROXY_HEADERS = ['x-forwarded-for', 'forwarded', 'cf-connecting-ip', 'x-real-ip', 'x-forwarded-host'];
+
+/**
+ * Whether a request came in through the tunnel: its `Host` is the tunnel's, or a proxy marked it on the way (nginx,
+ * by default, names the loopback as the host). Such a request may not pair or use a browser's cookie.
+ */
+export function cameThroughTunnel({ headers, publicHost }: { headers: http.IncomingHttpHeaders; publicHost: string | null }): boolean {
+  if (PROXY_HEADERS.some((h) => headers[h] !== undefined)) return true;
+  return publicHost !== null && (headers.host ?? '').toLowerCase() === publicHost;
+}
+
+export async function serveWeb({ stateDir, listen, port, routes, nowMs, uiDir = UI_DIR, publicHost = () => null }: WebArgs): Promise<http.Server> {
   // Pairing reads and writes one file; one at a time, so two guesses cannot both spend the same try.
   let pairingQueue: Promise<unknown> = Promise.resolve();
 
@@ -133,7 +147,10 @@ export async function serveWeb({ stateDir, listen, port, routes, nowMs, uiDir = 
   }
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    if (!isOwnHost({ host: req.headers.host, listen })) return refuse({ res, status: 421, reason: 'wrong_host', message: 'not this server' });
+    const tunnelHost = publicHost();
+    const viaTunnel = cameThroughTunnel({ headers: req.headers, publicHost: tunnelHost });
+    const named = (req.headers.host ?? '').toLowerCase();
+    if (!isOwnHost({ host: req.headers.host, listen }) && !(tunnelHost !== null && named === tunnelHost)) return refuse({ res, status: 421, reason: 'wrong_host', message: 'not this server' });
     const url = new URL(req.url ?? '/', 'http://cchand');
     const method = req.method ?? 'GET';
     if (!url.pathname.startsWith('/api/')) {
@@ -150,8 +167,12 @@ export async function serveWeb({ stateDir, listen, port, routes, nowMs, uiDir = 
         return refuse({ res, status: 403, reason: 'cross_site', message: 'a change must come from the cchand page' });
       }
     }
-    if (method === 'POST' && url.pathname === '/api/pair') return pair({ req, res });
-    const token = cookieToken(req.headers.cookie);
+    if (method === 'POST' && url.pathname === '/api/pair') {
+      if (viaTunnel) return refuse({ res, status: 403, reason: 'local_only', message: 'pair from the server or over Tailscale; through the tunnel only Telegram signs in' });
+      return pair({ req, res });
+    }
+    // Through the tunnel a browser's cookie counts for nothing: there only the Mini App signs in, with Telegram.
+    const token = viaTunnel ? null : cookieToken(req.headers.cookie);
     const device = token === null ? null : await deviceOf({ stateDir, token });
     if (device === null) return refuse({ res, status: 401, reason: 'not_paired', message: 'pair this browser first' });
     const route = routes[`${method} ${url.pathname}`];

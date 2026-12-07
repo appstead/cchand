@@ -385,14 +385,70 @@ function telegramCard(bot) {
   return box;
 }
 
+const TUNNEL_NOTES = {
+  '': 'Off: the page is reached only over ssh -L or Tailscale, and Telegram cannot open it.',
+  cloudflared: 'A Cloudflare quick tunnel: a new trycloudflare.com address at each start. Cloudflare ends the TLS, so it can read what passes.',
+  ngrok: 'ngrok, signed in on the server (ngrok config add-authtoken). ngrok ends the TLS, so it can read what passes.',
+  ssh: 'Your own server: ssh -R to a port on its loopback, which Caddy or nginx serves at your https address. Only you read what passes.',
+};
+
+function tunnelCard(t) {
+  const box = el('div', { class: 'panel' });
+  const error = el('p', { class: 'error', role: 'alert' });
+  const choice = el('select', {}, ...['', 'cloudflared', 'ngrok', 'ssh'].map((v) => el('option', { value: v, selected: (t.settings.tunnel ?? '') === v }, v === '' ? 'Off' : v)));
+  const note = el('p', { class: 'muted small' });
+  const host = el('input', { class: 'wide', placeholder: 'user@your-server, or a Host of ~/.ssh/config', value: t.settings.server.host, spellcheck: 'false' });
+  const url = el('input', { class: 'wide', placeholder: 'https://cchand.example.com', value: t.settings.server.url, spellcheck: 'false' });
+  const port = el('input', { type: 'number', min: '1', max: '65535', value: String(t.settings.server.port) });
+  const server = el('div', { class: 'fields' }, el('label', {}, 'ssh host', host), el('label', {}, 'Its https address', url), el('label', {}, 'Port on its loopback', port));
+  const shown = () => {
+    note.textContent = TUNNEL_NOTES[choice.value];
+    server.hidden = choice.value !== 'ssh';
+  };
+  choice.addEventListener('change', shown);
+  shown();
+  const stateLine = (st) => (st.url !== null ? el('p', {}, 'Address: ', el('code', {}, st.url)) : el('p', { class: st.problem ? 'warn' : 'muted' }, st.problem ?? 'Starting…'));
+  let state = t.settings.tunnel === null ? el('p') : stateLine(t.state);
+  // A tunnel gets its address a few seconds after it starts; the line follows it while this card is shown.
+  const follow = async () => {
+    await pause(2000);
+    if (!box.isConnected) return;
+    const r = await api('GET', '/api/tunnel').catch(() => null);
+    if (!r?.json.ok || r.json.settings.tunnel === null || !box.isConnected) return;
+    const next = stateLine(r.json.state);
+    state.replaceWith(next);
+    state = next;
+    if (r.json.state.url === null && r.json.state.problem === null) void follow();
+  };
+  if (t.settings.tunnel !== null && t.state.url === null && t.state.problem === null) void follow();
+  const save = el(
+    'form',
+    {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        error.textContent = '';
+        const r = await api('POST', '/api/tunnel', { tunnel: choice.value === '' ? null : choice.value, server: { host: host.value.trim(), url: url.value.trim(), port: Number(port.value) } });
+        if (!r.json.ok) return (error.textContent = r.json.message);
+        render();
+      },
+    },
+    choice,
+    server,
+    el('button', { type: 'submit' }, 'Save'),
+  );
+  box.append(el('h2', {}, 'Tunnel for the Mini App'), state, note, save, el('p', { class: 'muted small' }, 'Through it only the Telegram Mini App signs in; pairing and this browser’s cookie work only here.'), error);
+  return box;
+}
+
 async function settingsView() {
   layout('#/settings', el('h1', {}, 'Settings'), el('p', { class: 'muted' }, 'Loading…'));
-  const [tg, me] = await Promise.all([api('GET', '/api/telegram'), api('GET', '/api/me')]);
+  const [tg, me, tunnel] = await Promise.all([api('GET', '/api/telegram'), api('GET', '/api/me'), api('GET', '/api/tunnel')]);
   layout(
     '#/settings',
     el('h1', {}, 'Settings'),
     claudeCard(),
     telegramCard(tg.json.bot ?? { set: false }),
+    tunnel.json.ok ? tunnelCard(tunnel.json) : '',
     el('div', { class: 'panel' }, el('h2', {}, 'This browser'), el('p', { class: 'muted small' }, `Paired ${me.json.device ? new Date(me.json.device.pairedAt).toLocaleString() : ''}. A new device: run `, el('code', {}, 'cchand pair'), ' on the server.')),
   );
 }

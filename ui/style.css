@@ -74,6 +74,11 @@ input {
   padding: 10px 12px; width: 16ch; font-family: ui-monospace, monospace;
 }
 input.wide { width: 100%; font-family: inherit; }
+select { font: inherit; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; }
+.fields { display: grid; gap: 10px; margin: 12px 0; }
+.fields[hidden] { display: none; }
+.fields label { margin: 0; }
+.fields input { margin-top: 4px; }
 button {
   font: inherit; background: var(--accent); color: #fff; border: 0; border-radius: 8px;
   padding: 9px 16px; cursor: pointer; margin-left: 6px;

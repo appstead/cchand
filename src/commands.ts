@@ -13,6 +13,9 @@ import { acceptTrust } from './tmux.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 import { claudeDir } from './sessions.js';
 import { serveWeb } from './web.js';
+import { TunnelControl, tunnelRoutes } from './web-tunnel.js';
+import { findOnPath } from './tunnel.js';
+import { readServeSettings } from './serve-settings.js';
 import { claudeRunnerFor, webRoutes } from './web-api.js';
 import { laptopSocket } from './laptop-link.js';
 import { createPairing, PAIRING_TTL_MS } from './web-auth.js';
@@ -210,8 +213,15 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
   if (!(port >= 1 && port <= 65535)) return (io.err('--port takes a number from 1 to 65535\n'), 2);
   const stateDir = stateOf(io);
   const routes = webRoutes({ home: io.home, runner: localRunner, claudeRunner: claudeRunnerFor(io.home), laptopSocket: laptopSocket(stateDir), cli: io.cli, nowMs: Date.now, log: (line) => io.err(`${line}\n`), pause: realPause });
-  const server = await serveWeb({ stateDir, listen, port, routes, nowMs: Date.now });
   const shown = listen.includes(':') ? `[${listen}]` : listen;
+  const tunnel = new TunnelControl({
+    target: `${shown}:${port}`,
+    find: (command) => findOnPath({ command }),
+    log: (line) => io.err(`${line}\n`),
+    onUrl: (url) => io.err(url === null ? 'cchand serve: the tunnel has no address now\n' : `cchand serve: the tunnel's address is ${url}\n`),
+  });
+  const server = await serveWeb({ stateDir, listen, port, routes: { ...routes, ...tunnelRoutes({ stateDir, control: tunnel }) }, nowMs: Date.now, publicHost: () => tunnel.publicHost() });
+  tunnel.apply(await readServeSettings(stateDir));
   io.out(`cchand UI: http://${shown}:${port}\n`);
   if (listen === '127.0.0.1' || listen === '::1' || listen === 'localhost') io.out(`  from the laptop: ssh -N -L ${port}:${listen === '::1' ? '[::1]' : '127.0.0.1'}:${port} <this host>, then http://localhost:${port}\n`);
   io.out(codeLine(await createPairing({ stateDir, nowMs: Date.now() })));
@@ -220,6 +230,7 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
     process.once('SIGINT', resolve);
     process.once('SIGTERM', resolve);
   });
+  tunnel.dispose();
   await new Promise<void>((resolve) => server.close(() => resolve()));
   return 0;
 }
