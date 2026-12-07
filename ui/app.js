@@ -426,6 +426,7 @@ function pairingScreen() {
 
 function render() {
   clearInterval(paneTimer);
+  for (const open of document.querySelectorAll('.backdrop')) open.remove();
   const hash = location.hash || '#/sessions';
   const session = /^#\/session\/([0-9a-f-]{36})$/.exec(hash);
   if (session) return sessionView(session[1]);
@@ -442,8 +443,7 @@ async function reload() {
 async function start0() {
   const r = await fetch('/api/me');
   if (r.status === 401) return pairingScreen();
-  render();
-  await reload();
+  await Promise.all([refreshSessions(), refreshStatus()]);
   render();
   clearInterval(store.timer);
   store.timer = setInterval(() => void reload().catch(() => undefined), 5000);
