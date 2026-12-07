@@ -52,6 +52,14 @@ function scanAdded({ added, file, line, found }: { added: string; file: string; 
   }
 }
 
+/** Looks at a whole file that would leave: credentials on any of its lines, and its name. */
+export function scanText({ file, text }: { file: string; text: string }): SecretFinding[] {
+  const found: SecretFinding[] = [];
+  if (SECRET_FILE.test(file)) found.push({ file, what: 'a file that holds credentials by its name' });
+  text.split('\n').forEach((added, i) => scanAdded({ added, file, line: i + 1, found }));
+  return found;
+}
+
 /** Reads a unified diff (`git diff base head`): credentials on the lines it adds, and added files that hold them by name. */
 export function scanDiff(diff: string): SecretFinding[] {
   const found: SecretFinding[] = [];

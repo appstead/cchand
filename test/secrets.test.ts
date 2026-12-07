@@ -1,6 +1,6 @@
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
-import { scanDiff } from '../src/secrets.js';
+import { scanDiff, scanText } from '../src/secrets.js';
 
 // Built from parts, so this file is not itself a finding when the repository is scanned.
 const AWS = `AKIA${'IOSFODNN7EXAMPLE'}`;
@@ -33,4 +33,10 @@ test('scanDiff: a line that was there before, and a removed one, are not looked 
 test('scanDiff: an added line that starts with ++ is the file\'s, not the next file\'s header', () => {
   const diff = ['diff --git a/a b/a', '--- a/a', '+++ b/a', '@@ -0,0 +1,2 @@', '+++ b/.env', `+KEY=${AWS}`, ''].join('\n');
   assert.deepEqual(scanDiff(diff).map((f) => [f.file, f.line]), [['a', 2]]);
+});
+
+test('scanText: a credential anywhere in a whole file is named by its line, and the file by its name', () => {
+  assert.deepEqual(scanText({ file: 'skills/x/run.sh', text: `echo hi\nKEY=${AWS}\n` }).map((f) => [f.file, f.line, f.what]), [['skills/x/run.sh', 2, 'an AWS access key']]);
+  assert.deepEqual(scanText({ file: 'skills/x/.env', text: 'A=1' }).map((f) => f.what), ['a file that holds credentials by its name']);
+  assert.deepEqual(scanText({ file: 'skills/x/SKILL.md', text: '# A skill\n' }), []);
 });
