@@ -14,7 +14,26 @@ const MAX_JSON = 16 * 1024 * 1024;
 const MAX_GET_BYTES = 4 * 1024 * 1024 * 1024;
 const TIMEOUT_MS = 30 * 60_000;
 
-export type LinkFailure = { ok: false; reason: string; message: string };
+/** What the laptop found that stops a send: a file, a line, a kind; never the value. */
+export interface LinkFinding {
+  file: string;
+  line: number | null;
+  what: string;
+}
+
+export type LinkFailure = { ok: false; reason: string; message: string; findings?: LinkFinding[] };
+
+const MAX_FINDINGS = 100;
+
+function findingsOf(v: unknown): LinkFinding[] {
+  if (!Array.isArray(v)) return [];
+  return v.slice(0, MAX_FINDINGS).flatMap((f): LinkFinding[] => {
+    if (typeof f !== 'object' || f === null) return [];
+    const { file, line, what } = f as Record<string, unknown>;
+    if (typeof file !== 'string' || typeof what !== 'string' || (line !== null && (typeof line !== 'number' || !Number.isSafeInteger(line)))) return [];
+    return [{ file: file.slice(0, 1024), line, what: what.slice(0, 100) }];
+  });
+}
 
 type Answer = { kind: 'json'; status: number; body: unknown } | { kind: 'parcel'; meta: unknown };
 
@@ -52,7 +71,9 @@ function call({ socket, method, send, into, allowed, timeoutMs = TIMEOUT_MS }: {
 /** A JSON answer that says no, as the failure it names; anything unexpected as one too. */
 function failureOf(a: Answer, method: Method): LinkFailure {
   if (a.kind === 'json' && typeof a.body === 'object' && a.body !== null && 'reason' in a.body && 'message' in a.body) {
-    return { ok: false, reason: String(a.body.reason), message: String(a.body.message) };
+    const failure: LinkFailure = { ok: false, reason: String(a.body.reason).slice(0, 64), message: String(a.body.message).slice(0, 500) };
+    const findings = 'findings' in a.body ? findingsOf(a.body.findings) : [];
+    return findings.length > 0 ? { ...failure, findings } : failure;
   }
   return { ok: false, reason: 'bad_answer', message: `the laptop's answer to ${method} is not one cchand reads` };
 }

@@ -97,7 +97,7 @@ const device: Device = { id: 'd', sha256: '0'.repeat(64), name: 'test', pairedAt
 test('GET /api/sessions: the laptop through its client and the sessions here; without the tunnel, the laptop is not connected', async () => {
   const home = serverWith({ id: B, mtimeMs: OLD });
   const socket = path.join(home, '.cchand', 'laptop.sock');
-  const routes = webRoutes({ home, runner: tmuxWith([`cchand-${B}`]), claudeRunner: tmuxWith([]), laptopSocket: socket, nowMs: () => NOW });
+  const routes = webRoutes({ home, runner: tmuxWith([`cchand-${B}`]), claudeRunner: tmuxWith([]), laptopSocket: socket, cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined });
   const call = async () => {
     const route = routes['GET /api/sessions'];
     assert.ok(route);
@@ -130,7 +130,7 @@ test('GET /api/status: Claude here is asked at most every 30 s; the laptop is co
     },
   };
   const home = tmp('server-home');
-  const routes = webRoutes({ home, runner: tmuxWith([]), claudeRunner: claude, laptopSocket: path.join(home, 'none.sock'), nowMs: () => now });
+  const routes = webRoutes({ home, runner: tmuxWith([]), claudeRunner: claude, laptopSocket: path.join(home, 'none.sock'), cli: { node: '/n', script: '/s' }, nowMs: () => now, log: () => undefined });
   const status = async () => {
     const route = routes['GET /api/status'];
     assert.ok(route);

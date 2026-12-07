@@ -2,6 +2,9 @@
 import { exec, type Runner } from './exec.js';
 import { laptopList } from './laptop-link.js';
 import { checkReadiness, type Readiness } from './readiness.js';
+import { parseSessionId } from './session-id.js';
+import { SEND_STEPS, sendWork } from './web-flows.js';
+import { Jobs } from './web-jobs.js';
 import { serverPaths } from './server-paths.js';
 import type { Routes } from './web.js';
 import { mergeSessions, parseLaptopSessions, serverSessions } from './web-sessions.js';
@@ -15,7 +18,11 @@ export interface WebContext {
   claudeRunner: Runner;
   /** The socket `cchand connect` forwards to the laptop's client. */
   laptopSocket: string;
+  /** node and cchand's script here, for the hooks of sessions that run here. */
+  cli: { node: string; script: string };
   nowMs: () => number;
+  /** Where an unexpected failure of a job is told. */
+  log: (line: string) => void;
 }
 
 /** `claude` asked about its version and login takes a second or two; the answer is kept this long. */
@@ -34,6 +41,10 @@ export function webRoutes(ctx: WebContext): Routes {
     return readiness.value;
   };
 
+  const jobs = new Jobs({ nowMs: ctx.nowMs, log: ctx.log });
+  const flow = { home: ctx.home, runner: ctx.runner, laptopSocket: ctx.laptopSocket, cli: ctx.cli, ready };
+  const bad = (message: string) => ({ status: 400, body: { ok: false, reason: 'bad_request', message } });
+
   return {
     'GET /api/me': async ({ device }) => ({ status: 200, body: { ok: true, device: { id: device.id, name: device.name, pairedAt: device.pairedAt } } }),
 
@@ -47,5 +58,21 @@ export function webRoutes(ctx: WebContext): Routes {
       const sessions = mergeSessions({ laptop: laptop.ok ? parseLaptopSessions(laptop.sessions) : null, server });
       return { status: 200, body: { ok: true, laptop: laptop.ok ? { connected: true } : { connected: false, reason: laptop.reason }, sessions } };
     },
+
+    'POST /api/send': async ({ body }) => {
+      const id = typeof body === 'object' && body !== null && 'id' in body ? parseSessionId(body.id) : null;
+      if (id === null) return bad('name the session by its id');
+      const running = jobs.runningFor(id);
+      if (running !== undefined) return { status: 409, body: { ok: false, reason: 'busy', message: 'this session is being moved already', job: running } };
+      const { job } = jobs.start({ kind: 'send', session: id, steps: SEND_STEPS, work: sendWork({ ctx: flow, id }) });
+      return { status: 202, body: { ok: true, job } };
+    },
+
+    'GET /api/job': async ({ query }) => {
+      const job = jobs.get(query.get('id') ?? '');
+      return job === undefined ? { status: 404, body: { ok: false, reason: 'no_job', message: 'no such job (the server may have restarted)' } } : { status: 200, body: { ok: true, job } };
+    },
+
+    'GET /api/jobs': async () => ({ status: 200, body: { ok: true, jobs: jobs.list() } }),
   };
 }
