@@ -11,6 +11,7 @@ import { parseSessionId, type SessionId } from '../src/session-id.js';
 import { webRoutes } from '../src/web-api.js';
 import { mergeSessions, parseLaptopSessions, serverSessions, serverState, type LaptopSession, type ServerSession } from '../src/web-sessions.js';
 import type { Device } from '../src/web-auth.js';
+import { saidOf, TAIL_MESSAGES } from '../src/transcript-tail.js';
 import { laptopWithSession, sessionLine, tmp } from './helpers.js';
 
 const sid = (s: string): SessionId => {
@@ -146,4 +147,42 @@ test('GET /api/status: Claude here is asked at most every 30 s; the laptop is co
   now += 1_000;
   await status();
   assert.equal(calls, 4);
+});
+
+test('saidOf: what you wrote and what Claude answered, as text; tools, thinking, side chains and commands are not shown', () => {
+  const line = (v: object) => JSON.stringify(v);
+  assert.deepEqual(saidOf(line({ type: 'user', timestamp: 't1', message: { role: 'user', content: 'Write e2e tests' } })), { who: 'you', text: 'Write e2e tests', at: 't1' });
+  assert.deepEqual(saidOf(line({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'x' }, { type: 'text', text: 'Reading src/auth' }, { type: 'tool_use', name: 'Read' }] } })), { who: 'claude', text: 'Reading src/auth', at: null });
+  for (const v of [
+    { type: 'user', message: { content: [{ type: 'tool_result', content: 'file text' }] } },
+    { type: 'user', isMeta: true, message: { content: 'meta' } },
+    { type: 'assistant', isSidechain: true, message: { content: [{ type: 'text', text: 'agent' }] } },
+    { type: 'user', message: { content: '<command-name>/clear</command-name>' } },
+    { type: 'summary', summary: 'x' },
+  ])
+    assert.equal(saidOf(line(v)), null, JSON.stringify(v));
+  assert.equal(saidOf('{broken'), null);
+  assert.match(saidOf(line({ type: 'user', message: { content: 'the key is AKIAABCDEFGHIJKLMNOP' } }))?.text ?? '', /^\(hidden/);
+});
+
+test('GET /api/transcript and POST /api/stop: only for a session that runs here', async () => {
+  const home = serverWith({ id: B, mtimeMs: OLD });
+  const t = path.join(serverPaths(home).claude, 'projects', serverPaths(home).workOf(B).replace(/[^A-Za-z0-9]/g, '-'), `${B}.jsonl`);
+  for (let i = 0; i < TAIL_MESSAGES + 5; i++) fs.appendFileSync(t, `${JSON.stringify({ type: i % 2 ? 'assistant' : 'user', message: { content: `m${i}` } })}\n`);
+  const tmux: string[][] = [];
+  const runner: Runner = { run: async (_c, args) => (tmux.push([...args]), { code: 0, stdout: '', stderr: '' }) };
+  const routes = webRoutes({ home, runner, claudeRunner: tmuxWith([]), laptopSocket: path.join(home, 'none.sock'), cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined });
+  const call = async (key: string, { query = '', body = null }: { query?: string; body?: unknown } = {}) => {
+    const route = routes[key];
+    assert.ok(route, key);
+    return route({ method: key.split(' ')[0] ?? '', path: '', query: new URLSearchParams(query), body, device, via: 'telegram' });
+  };
+  const said = ((await call('GET /api/transcript', { query: `id=${B}` })).body as { said: { text: string }[] }).said;
+  assert.equal(said.length, TAIL_MESSAGES);
+  assert.equal(said.at(-1)?.text, `m${TAIL_MESSAGES + 4}`);
+  assert.equal((await call('GET /api/transcript', { query: `id=${A}` })).status, 404);
+  assert.equal((await call('GET /api/transcript', { query: 'id=../../etc' })).status, 404);
+  assert.equal((await call('POST /api/stop', { body: { id: A } })).status, 404);
+  assert.equal((await call('POST /api/stop', { body: { id: B } })).status, 200);
+  assert.deepEqual(tmux, [['kill-session', '-t', `=cchand-${B}`]]);
 });

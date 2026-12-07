@@ -5,7 +5,9 @@ import { exec, type Runner } from './exec.js';
 import { laptopList } from './laptop-link.js';
 import { checkReadiness, type Readiness } from './readiness.js';
 import { parseSessionId, type SessionId } from './session-id.js';
-import { paneTail, typeReply } from './tmux.js';
+import { paneTail, stopTmux, typeReply } from './tmux.js';
+import { findSession } from './sessions.js';
+import { transcriptTail } from './transcript-tail.js';
 import { BRING_BACK_STEPS, bringBackWork, SEND_STEPS, sendWork } from './web-flows.js';
 import { Jobs } from './web-jobs.js';
 import { serverPaths } from './server-paths.js';
@@ -110,6 +112,23 @@ export function webRoutes(ctx: WebContext): Routes {
 
     'POST /api/claude/login/cancel': async () => {
       await cancelLogin({ runner: ctx.runner });
+      return { status: 200, body: { ok: true } };
+    },
+
+    'GET /api/transcript': async ({ query }) => {
+      const id = await hereId(query.get('id'));
+      if (id === null) return notHere;
+      const session = await findSession({ claudeDir: serverPaths(ctx.home).claude, id });
+      if (session === null) return notHere;
+      return { status: 200, body: { ok: true, said: await transcriptTail(session.file) } };
+    },
+
+    'POST /api/stop': async ({ body }) => {
+      const id = await hereId(typeof body === 'object' && body !== null && 'id' in body ? body.id : null);
+      if (id === null) return notHere;
+      if (jobs.runningFor(id) !== undefined) return { status: 409, body: { ok: false, reason: 'busy', message: 'the session is being moved right now' } };
+      await stopTmux({ runner: ctx.runner, id });
+      ctx.log(`cchand serve: stopped claude of session ${id} from the page`);
       return { status: 200, body: { ok: true } };
     },
 
