@@ -7,7 +7,8 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { telegram, type Io } from '../src/commands.js';
 import { botStatus, clearBotToken, ENV_FILE, setBotToken } from '../src/telegram-token.js';
-import { telegramRoutes } from '../src/web-telegram.js';
+import { BotControl, telegramRoutes } from '../src/web-telegram.js';
+import { FakeTelegram } from './fake-telegram.js';
 import type { Device } from '../src/web-auth.js';
 import { tmp } from './helpers.js';
 
@@ -64,9 +65,12 @@ test('cchand telegram token reads the token from piped input', () => {
   assert.ok(fs.readFileSync(path.join(home, '.cchand', ENV_FILE), 'utf8').includes(TOKEN));
 });
 
-test('the page stores and removes the token, and never gets it back', async () => {
+test('the page stores and removes the token, and never gets it back; storing one starts its bot', async () => {
   const home = tmp('tg-home');
-  const routes = telegramRoutes({ stateDir: path.join(home, '.cchand') });
+  const stateDir = path.join(home, '.cchand');
+  const tokens: string[] = [];
+  const control = new BotControl({ stateDir, nowMs: () => 0, log: () => undefined, api: (t) => (tokens.push(t), new FakeTelegram()), sleep: async () => undefined });
+  const routes = telegramRoutes({ stateDir, control, nowMs: () => 0 });
   const device: Device = { id: 'd', sha256: '0'.repeat(64), name: 't', pairedAt: '' };
   const call = async (key: string, body: unknown = null) => {
     const route = routes[key];
@@ -75,7 +79,11 @@ test('the page stores and removes the token, and never gets it back', async () =
   };
   assert.equal((await call('POST /api/telegram/token', { token: 'nope' })).status, 400);
   const stored = await call('POST /api/telegram/token', { token: TOKEN });
+  assert.deepEqual(tokens, [TOKEN]);
   const status = await call('GET /api/telegram');
-  assert.deepEqual([stored.body, status.body], [{ ok: true, bot: { set: true, botId: '7012345678' } }, { ok: true, bot: { set: true, botId: '7012345678' } }]);
-  assert.deepEqual((await call('POST /api/telegram/token/clear')).body, { ok: true, bot: { set: false } });
+  const bot = (stored.body as { bot: Record<string, unknown> }).bot;
+  assert.deepEqual([bot['set'], bot['botId'], bot['running'], bot['problem']], [true, '7012345678', true, null]);
+  assert.ok(!JSON.stringify(status.body).includes(TOKEN.split(':')[1] ?? 'x'));
+  const cleared = await call('POST /api/telegram/token/clear');
+  assert.deepEqual((cleared.body as { bot: unknown }).bot, { set: false, running: false, username: null, problem: null });
 });

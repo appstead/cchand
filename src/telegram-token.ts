@@ -35,6 +35,13 @@ export async function botStatus(stateDir: string): Promise<BotStatus> {
   return botId === undefined ? { set: false } : { set: true, botId };
 }
 
+/** The stored token, for the bot that runs with it; null when none is stored. */
+export async function readBotToken(stateDir: string): Promise<string | null> {
+  const line = (await readEnv(stateDir)).find(isTokenLine);
+  const token = line?.slice(TOKEN_KEY.length + 1) ?? '';
+  return TOKEN.test(token) ? token : null;
+}
+
 /** Stores the token in place of the one before; the other lines of the file stay as they are. */
 export async function setBotToken({ stateDir, token }: { stateDir: string; token: string }): Promise<{ ok: true; botId: string } | { ok: false; reason: 'bad_token'; message: string }> {
   const t = token.trim();

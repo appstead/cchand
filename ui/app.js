@@ -354,7 +354,8 @@ function claudeCard() {
   return box;
 }
 
-function telegramCard(bot) {
+function telegramCard(tg) {
+  const bot = tg.bot;
   const box = el('div', { class: 'panel' });
   const error = el('p', { class: 'error', role: 'alert' });
   const token = el('input', { class: 'wide', type: 'password', placeholder: '123456789:AA…', autocomplete: 'off', spellcheck: 'false' });
@@ -374,10 +375,43 @@ function telegramCard(bot) {
     token,
     el('button', { type: 'submit' }, bot.set ? 'Replace' : 'Save'),
   );
+  const state = !bot.set
+    ? 'No bot yet.'
+    : bot.problem
+      ? el('span', { class: 'warn' }, `Bot ${bot.botId}: ${bot.problem}`)
+      : bot.running
+        ? `Bot ${bot.username ? `@${bot.username}` : bot.botId} is running.`
+        : `Bot ${bot.botId}: not running.`;
+  const pairing = el('div');
+  if (bot.set && bot.running) {
+    const who = tg.paired ? `Answers ${tg.paired.name}, paired ${new Date(tg.paired.pairedAt).toLocaleString()}.` : 'Not paired with anyone yet: it answers no one.';
+    const pairButton = el(
+      'button',
+      {
+        class: tg.paired ? 'ghost' : '',
+        onclick: async () => {
+          error.textContent = '';
+          const r = await api('POST', '/api/telegram/pair');
+          if (!r.json.ok) return (error.textContent = r.json.message);
+          pairing.replaceChildren(
+            el('p', {}, 'On your phone, send the bot ', el('code', {}, `/start ${r.json.code}`), ` within 10 minutes${r.json.link ? ', or open ' : '.'}`, r.json.link ? el('a', { href: r.json.link, target: '_blank', rel: 'noopener noreferrer' }, r.json.link) : ''),
+            el('p', { class: 'muted small' }, 'This page does not change by itself: reload it once the bot says it is paired.'),
+          );
+        },
+      },
+      tg.paired ? 'Pair again' : 'Pair your Telegram',
+    );
+    pairing.append(
+      el('p', {}, who),
+      tg.paired ? el('p', { class: 'muted small' }, 'Pairing again replaces whom the bot answers.') : '',
+      el('div', { class: 'row' }, pairButton, tg.paired ? el('button', { class: 'ghost', onclick: async () => (await api('POST', '/api/telegram/unpair'), render()) }, 'Unpair') : ''),
+    );
+  }
   box.replaceChildren(
     el('h2', {}, 'Telegram bot'),
-    el('p', {}, bot.set ? `Bot ${bot.botId}: token stored.` : 'No bot yet.'),
-    el('p', { class: 'muted small' }, 'cchand’s own bot, from @BotFather; this page opens in it as a Mini App (next step). The token is kept on the server (0600) and never shown again. From a terminal: ', el('code', {}, 'cchand telegram token'), '.'),
+    el('p', {}, state),
+    pairing,
+    el('p', { class: 'muted small' }, 'cchand’s own bot, from @BotFather; this page opens in it as a Mini App. The token is kept on the server (0600) and never shown again. From a terminal: ', el('code', {}, 'cchand telegram token'), ', then restart ', el('code', {}, 'cchand serve'), '.'),
     save,
     bot.set ? el('button', { class: 'ghost', onclick: async () => (await api('POST', '/api/telegram/token/clear'), render()) }, 'Remove') : '',
     error,
@@ -447,7 +481,7 @@ async function settingsView() {
     '#/settings',
     el('h1', {}, 'Settings'),
     claudeCard(),
-    telegramCard(tg.json.bot ?? { set: false }),
+    telegramCard(tg.json.ok ? tg.json : { bot: { set: false } }),
     tunnel.json.ok ? tunnelCard(tunnel.json) : '',
     el('div', { class: 'panel' }, el('h2', {}, 'This browser'), el('p', { class: 'muted small' }, `Paired ${me.json.device ? new Date(me.json.device.pairedAt).toLocaleString() : ''}. A new device: run `, el('code', {}, 'cchand pair'), ' on the server.')),
   );

@@ -14,7 +14,7 @@ import { parseSessionId, type SessionId } from './session-id.js';
 import { claudeDir } from './sessions.js';
 import { serveWeb } from './web.js';
 import { TunnelControl, tunnelRoutes } from './web-tunnel.js';
-import { telegramRoutes } from './web-telegram.js';
+import { BotControl, telegramRoutes } from './web-telegram.js';
 import { findOnPath } from './tunnel.js';
 import { readServeSettings } from './serve-settings.js';
 import { claudeRunnerFor, webRoutes } from './web-api.js';
@@ -215,14 +215,20 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
   const stateDir = stateOf(io);
   const routes = webRoutes({ home: io.home, runner: localRunner, claudeRunner: claudeRunnerFor(io.home), laptopSocket: laptopSocket(stateDir), cli: io.cli, nowMs: Date.now, log: (line) => io.err(`${line}\n`), pause: realPause });
   const shown = listen.includes(':') ? `[${listen}]` : listen;
+  const log = (line: string): void => io.err(`${line}\n`);
+  const bot = new BotControl({ stateDir, nowMs: Date.now, log });
   const tunnel = new TunnelControl({
     target: `${shown}:${port}`,
     find: (command) => findOnPath({ command }),
-    log: (line) => io.err(`${line}\n`),
-    onUrl: (url) => io.err(url === null ? 'cchand serve: the tunnel has no address now\n' : `cchand serve: the tunnel's address is ${url}\n`),
+    log,
+    onUrl: (url) => {
+      log(url === null ? 'cchand serve: the tunnel has no address now' : `cchand serve: the tunnel's address is ${url}`);
+      bot.setApp(url);
+    },
   });
-  const server = await serveWeb({ stateDir, listen, port, routes: { ...routes, ...telegramRoutes({ stateDir }), ...tunnelRoutes({ stateDir, control: tunnel }) }, nowMs: Date.now, publicHost: () => tunnel.publicHost() });
+  const server = await serveWeb({ stateDir, listen, port, routes: { ...routes, ...telegramRoutes({ stateDir, control: bot, nowMs: Date.now }), ...tunnelRoutes({ stateDir, control: tunnel }) }, nowMs: Date.now, publicHost: () => tunnel.publicHost() });
   tunnel.apply(await readServeSettings(stateDir));
+  await bot.restart();
   io.out(`cchand UI: http://${shown}:${port}\n`);
   if (listen === '127.0.0.1' || listen === '::1' || listen === 'localhost') io.out(`  from the laptop: ssh -N -L ${port}:${listen === '::1' ? '[::1]' : '127.0.0.1'}:${port} <this host>, then http://localhost:${port}\n`);
   io.out(codeLine(await createPairing({ stateDir, nowMs: Date.now() })));
@@ -232,6 +238,7 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
     process.once('SIGTERM', resolve);
   });
   tunnel.dispose();
+  bot.stop();
   await new Promise<void>((resolve) => server.close(() => resolve()));
   return 0;
 }
@@ -267,7 +274,7 @@ export async function telegram(args: readonly string[], io: Io): Promise<number>
   if (typed === null) return (io.err('nothing stored\n'), 1);
   const r = await setBotToken({ stateDir, token: typed });
   if (!r.ok) return (io.err(`${r.message}\n`), 1);
-  io.out(`Stored the token of bot ${r.botId}.\n`);
+  io.out(`Stored the token of bot ${r.botId}. A running cchand serve uses it once restarted.\n`);
   return 0;
 }
 
