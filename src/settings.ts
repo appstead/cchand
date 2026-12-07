@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { writeAtomic } from './atomic.js';
 import { scanText, type SecretFinding } from './secrets.js';
 
 const FOLDERS: readonly string[] = ['skills', 'agents', 'commands', 'hooks'];
@@ -257,19 +258,6 @@ export interface ApplyArgs {
   source: string;
   manifest: SettingsManifest;
   now?: () => number;
-}
-
-async function writeAtomic({ target, data, mode }: { target: string; data: Buffer | string; mode: number }): Promise<void> {
-  await fs.promises.mkdir(path.dirname(target), { recursive: true });
-  const tmp = `${target}.tmp-${process.pid}`;
-  try {
-    await fs.promises.writeFile(tmp, data, { mode });
-    await fs.promises.chmod(tmp, mode);
-    await fs.promises.rename(tmp, target);
-  } catch (e) {
-    await fs.promises.rm(tmp, { force: true });
-    throw e;
-  }
 }
 
 /** Whether a link or something that is not a file stands where `rel` is written: writing through it could land anywhere. */
