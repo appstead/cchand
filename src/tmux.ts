@@ -49,13 +49,16 @@ export async function startInTmux({ runner, id, cwd, env = {} }: StartArgs): Pro
 export type TrustOutcome = 'accepted' | 'no_prompt' | 'unrecognized' | 'ended';
 
 const TRUST_YES = 'Yes, I trust this folder';
+const TRUST_YES_REPO = `${TRUST_YES} and its repository`;
+const REPO_LINE = 'This folder is part of the repository at:';
 
 /**
  * Answers Claude's "Do you trust this folder?" for a session cchand itself started in its `worktree`, of the user's own
- * repository. Only that prompt, naming a folder in that worktree, is answered; anything else is left for the user.
+ * repository. Only that prompt, naming a folder in that worktree, is answered; anything else is left for the user. A
+ * worktree is asked to trust its repository too: then only when the prompt names `repo`, the clone cchand made for it.
  * Each new worktree asks: trusting the folder above them does not carry over (spike on claude 2.1.337).
  */
-export async function acceptTrust({ runner, id, worktree, pause, tries = 20 }: { runner: Runner; id: SessionId; worktree: string; pause: (ms: number) => Promise<void>; tries?: number }): Promise<TrustOutcome> {
+export async function acceptTrust({ runner, id, worktree, repo, pause, tries = 20 }: { runner: Runner; id: SessionId; worktree: string; repo: string; pause: (ms: number) => Promise<void>; tries?: number }): Promise<TrustOutcome> {
   const target = `=${tmuxName(id)}:`;
   const look = async (): Promise<string | null> => {
     const r = await runner.run('tmux', ['capture-pane', '-p', '-J', '-t', target]);
@@ -66,13 +69,16 @@ export async function acceptTrust({ runner, id, worktree, pause, tries = 20 }: {
     const pane = await look();
     if (pane === null) return 'ended';
     if (!pane.includes(TRUST_YES)) continue;
-    if (!pane.includes('Accessing workspace:') || !pane.split('\n').some((l) => l.trim() === worktree || l.trim().startsWith(`${worktree}/`))) return 'unrecognized';
+    const lines = pane.split('\n').map((l) => l.trim());
+    if (!pane.includes('Accessing workspace:') || !lines.some((l) => l === worktree || l.startsWith(`${worktree}/`))) return 'unrecognized';
+    const yes = lines.some((l) => l.endsWith(TRUST_YES_REPO)) ? TRUST_YES_REPO : TRUST_YES;
+    if (yes === TRUST_YES_REPO && !(lines.includes(REPO_LINE) && lines.includes(repo))) return 'unrecognized';
     // The cursor starts on "No, exit": one step down, checked, then Enter.
     await runner.run('tmux', ['send-keys', '-t', target, 'Down']);
     await pause(300);
     const moved = await look();
     if (moved === null) return 'ended';
-    if (!moved.split('\n').some((l) => /^\s*❯\s*Yes, I trust this folder\s*$/.test(l))) return 'unrecognized';
+    if (!moved.split('\n').some((l) => l.trim() === `❯ ${yes}`)) return 'unrecognized';
     await runner.run('tmux', ['send-keys', '-t', target, 'Enter']);
     return 'accepted';
   }

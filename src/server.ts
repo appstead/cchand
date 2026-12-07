@@ -26,7 +26,7 @@ export interface AcceptArgs {
   runner: Runner;
 }
 
-export type AcceptResult = { ok: true; cwd: string; tmux: string; attach: string[]; settingsWritten: number } | Failure;
+export type AcceptResult = { ok: true; cwd: string; repo: string; tmux: string; attach: string[]; settingsWritten: number } | Failure;
 
 const branchOf = (id: SessionId): string => `handoff/${id}`;
 /** The commit the session arrived at: the laptop has it, so the way back starts from there. */
@@ -101,7 +101,7 @@ export async function accept({ home, id, cli, runner }: AcceptArgs): Promise<Acc
     return started;
   }
   await fs.promises.rm(dir, { recursive: true, force: true });
-  return { ok: true, cwd, tmux: started.name, attach: attachCommand(id), settingsWritten };
+  return { ok: true, cwd, repo: repoDir, tmux: started.name, attach: attachCommand(id), settingsWritten };
 }
 
 export type ReleaseResult = { ok: true } | Failure;

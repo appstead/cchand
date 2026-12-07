@@ -60,7 +60,7 @@ export function sendWork({ ctx, id }: { ctx: FlowContext; id: SessionId }): JobW
       await fs.promises.rm(incoming, { recursive: true, force: true });
       return accepted;
     }
-    const trust = await acceptTrust({ runner: ctx.runner, id, worktree: paths.workOf(id), pause: ctx.pause });
+    const trust = await acceptTrust({ runner: ctx.runner, id, worktree: paths.workOf(id), repo: accepted.repo, pause: ctx.pause });
 
     step('confirm');
     const confirmed = await confirmHandoff({ socket: ctx.laptopSocket, id, transcriptSha256: read.manifest.transcriptSha256 });

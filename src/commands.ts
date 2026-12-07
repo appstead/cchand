@@ -178,7 +178,7 @@ export async function acceptCommand(args: readonly string[], io: Io): Promise<nu
   if (id === 'bad' || id === null) return 2;
   const r = await accept({ home: io.home, id, cli: io.cli, runner: localRunner });
   if (!r.ok) return answer(io, r, false);
-  const trust = await acceptTrust({ runner: localRunner, id, worktree: serverPaths(io.home).workOf(id), pause: realPause });
+  const trust = await acceptTrust({ runner: localRunner, id, worktree: serverPaths(io.home).workOf(id), repo: r.repo, pause: realPause });
   await recordMove({ home: io.home, id, kind: 'handed', nowMs: Date.now(), project: await projectHere({ home: io.home, id }) });
   return answer(io, { ...r, trust }, true);
 }
