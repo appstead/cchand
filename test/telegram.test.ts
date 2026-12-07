@@ -6,9 +6,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { telegram, type Io } from '../src/commands.js';
-import type { Runner } from '../src/exec.js';
 import { botStatus, clearBotToken, ENV_FILE, setBotToken } from '../src/telegram-token.js';
-import { webRoutes } from '../src/web-api.js';
+import { telegramRoutes } from '../src/web-telegram.js';
 import type { Device } from '../src/web-auth.js';
 import { tmp } from './helpers.js';
 
@@ -67,8 +66,7 @@ test('cchand telegram token reads the token from piped input', () => {
 
 test('the page stores and removes the token, and never gets it back', async () => {
   const home = tmp('tg-home');
-  const none: Runner = { run: async () => ({ code: 127, stdout: '', stderr: '' }) };
-  const routes = webRoutes({ home, runner: none, claudeRunner: none, laptopSocket: `${home}/none.sock`, cli: { node: '/n', script: '/s' }, nowMs: () => 0, log: () => undefined, pause: async () => undefined });
+  const routes = telegramRoutes({ stateDir: path.join(home, '.cchand') });
   const device: Device = { id: 'd', sha256: '0'.repeat(64), name: 't', pairedAt: '' };
   const call = async (key: string, body: unknown = null) => {
     const route = routes[key];
