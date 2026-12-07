@@ -26,3 +26,11 @@ export function exec(command: string, args: readonly string[], { cwd, env, timeo
     });
   });
 }
+
+/** Where a program runs: this machine, or (later) the server over ssh. Tests give a fake that answers as the program would. */
+export interface Runner {
+  run(command: string, args: readonly string[]): Promise<ExecResult>;
+}
+
+/** Runs on this machine, with a bound: a program that hangs must not hang cchand. */
+export const localRunner: Runner = { run: (command, args) => exec(command, args, { env: process.env, timeoutMs: 30_000 }) };

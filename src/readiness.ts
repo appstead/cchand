@@ -1,13 +1,6 @@
 // Whether a machine can take a session: `claude` is there, and it is signed in. Asked through a runner, so the same
 // check runs on this machine and, later, over ssh on the server.
-import { exec, type ExecResult } from './exec.js';
-
-export interface Runner {
-  run(command: string, args: readonly string[]): Promise<ExecResult>;
-}
-
-/** Runs on this machine, with a bound: a `claude` that hangs must not hang the check. */
-export const localRunner: Runner = { run: (command, args) => exec(command, args, { env: process.env, timeoutMs: 30_000 }) };
+import type { ExecResult, Runner } from './exec.js';
 
 export type Login =
   | { state: 'signed-in'; /** When the login ends, as `claude auth status` says; null for a key that does not end. */ expiresAt: string | null }

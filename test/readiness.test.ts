@@ -1,8 +1,8 @@
 // Whether a server can take a session, against a fake `claude` that answers as the real one does.
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
-import type { ExecResult } from '../src/exec.js';
-import { checkReadiness, parseLogin, type Runner } from '../src/readiness.js';
+import type { ExecResult, Runner } from '../src/exec.js';
+import { checkReadiness, parseLogin } from '../src/readiness.js';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
 const SIGNED_OUT = JSON.stringify({ loggedIn: false, authMethod: 'none', loginExpiresAt: null });
