@@ -17,9 +17,11 @@ import { serveWeb } from './web.js';
 import { TunnelControl, tunnelRoutes } from './web-tunnel.js';
 import { BotControl, telegramRoutes } from './web-telegram.js';
 import { MiniAppSessions } from './web-miniapp.js';
-import { Notifier } from './notify.js';
+import { laptopNotice, loginNotice, Notifier, type Notice } from './notify.js';
+import { listening, Watch } from './watch.js';
+import { checkReadiness } from './readiness.js';
 import { findOnPath } from './tunnel.js';
-import { readServeSettings } from './serve-settings.js';
+import { readServeSettings, type NoticeKind } from './serve-settings.js';
 import { claudeRunnerFor, webRoutes } from './web-api.js';
 import { laptopSocket } from './laptop-link.js';
 import { createPairing, PAIRING_TTL_MS } from './web-auth.js';
@@ -240,14 +242,17 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
   const server = await serveWeb({ stateDir, listen, port, routes: { ...routes, ...telegramRoutes({ stateDir, control: bot, nowMs: Date.now }), ...tunnelRoutes({ stateDir, control: tunnel }) }, nowMs: Date.now, publicHost: () => tunnel.publicHost(), miniApp: new MiniAppSessions({ stateDir, nowMs: Date.now, log }) });
   tunnel.apply(await readServeSettings(stateDir));
   await bot.restart();
-  const notifier = new Notifier({
-    stateDir,
-    projectOf: (id) => projectHere({ home: io.home, id }),
-    enabled: async (kind) => (await readServeSettings(stateDir)).notify[kind],
-    send: (notice) => bot.notify(notice),
-    log,
-  });
+  const enabled = async (kind: NoticeKind): Promise<boolean> => (await readServeSettings(stateDir)).notify[kind];
+  const tell = async (notice: Notice | null): Promise<void> => {
+    if (notice !== null && (await enabled(notice.kind))) await bot.notify(notice);
+  };
+  const notifier = new Notifier({ stateDir, projectOf: (id) => projectHere({ home: io.home, id }), enabled, send: (notice) => bot.notify(notice), log });
   await notifier.start();
+  const watches = [
+    new Watch({ probe: async () => (await checkReadiness({ runner: claudeRunnerFor(io.home), nowMs: Date.now() })).login.state, everyMs: 10 * 60_000, onChange: (c) => tell(loginNotice(c)), log }),
+    new Watch({ probe: () => listening(laptopSocket(stateDir)), everyMs: 30_000, settle: 2, onChange: (c) => tell(laptopNotice(c)), log }),
+  ];
+  for (const w of watches) w.start();
   io.out(`cchand UI: http://${shown}:${port}\n`);
   if (listen === '127.0.0.1' || listen === '::1' || listen === 'localhost') io.out(`  from the laptop: ssh -N -L ${port}:${listen === '::1' ? '[::1]' : '127.0.0.1'}:${port} <this host>, then http://localhost:${port}\n`);
   io.out(codeLine(await createPairing({ stateDir, nowMs: Date.now() })));
@@ -257,6 +262,7 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
     process.once('SIGTERM', resolve);
   });
   notifier.stop();
+  for (const w of watches) w.stop();
   tunnel.dispose();
   bot.stop();
   await new Promise<void>((resolve) => server.close(() => resolve()));

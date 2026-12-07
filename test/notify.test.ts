@@ -3,7 +3,9 @@ import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import { appendEvent, eventsFile, eventsSince, type SessionEvent } from '../src/events.js';
-import { Notifier, noticeOf, type Notice } from '../src/notify.js';
+import { laptopNotice, loginNotice, Notifier, noticeOf, type Notice } from '../src/notify.js';
+import { listening, Watch } from '../src/watch.js';
+import * as net from 'node:net';
 import { releaseCommand, type Io } from '../src/commands.js';
 import { DEFAULT_NOTIFY, readServeSettings, type NoticeKind } from '../src/serve-settings.js';
 import { parseSessionId, type SessionId } from '../src/session-id.js';
@@ -114,7 +116,7 @@ test('bot.notify: to the paired chat, with an Open button to the session while t
   await bot.notify({ text: 'no app' });
   bot.setApp('https://a-b.trycloudflare.com');
   await bot.idle;
-  await bot.notify({ text: '❓', session: A });
+  await bot.notify({ text: '❓', query: `session=${A}` });
   assert.deepEqual(api.sent('sendMessage'), [
     { chat_id: 501, text: 'no app' },
     { chat_id: 501, text: '❓', reply_markup: { inline_keyboard: [[{ text: 'Open', web_app: { url: `https://a-b.trycloudflare.com/?session=${A}` } }]] } },
@@ -142,4 +144,34 @@ test('cchand release --done, the end of a pull from the laptop, is told as back 
   assert.equal(await releaseCommand([A, '--done'], io), 0, said.join(''));
   const { events } = await eventsSince({ stateDir: `${home}/.cchand`, offset: 0 });
   assert.deepEqual(events.map((e) => [e.session, e.kind]), [[A, 'returned']]);
+});
+
+test('loginNotice and laptopNotice: only an ended sign-in is told; the laptop both ways', () => {
+  assert.equal(loginNotice({ from: 'signed-in', to: 'expired' })?.query, 'open=settings');
+  assert.notEqual(loginNotice({ from: 'signed-in', to: 'signed-out' }), null);
+  for (const [from, to] of [['signed-out', 'signed-in'], ['signed-in', 'unknown'], ['unknown', 'expired']] as const) assert.equal(loginNotice({ from, to }), null, `${from} → ${to}`);
+  assert.deepEqual([laptopNotice({ to: true }).kind, laptopNotice({ to: false }).text], ['laptop', '💻 The laptop went away: sessions on the server go on']);
+});
+
+test('Watch: the first look is no change; a new state counts once it held `settle` looks in a row', async () => {
+  const states = [true, false, true, false, false, false, true];
+  const changes: string[] = [];
+  const w = new Watch<boolean>({ probe: async () => states.shift() ?? true, everyMs: 60_000, settle: 2, onChange: async ({ from, to }) => void changes.push(`${from}→${to}`), log: () => undefined });
+  for (let i = 0; i < 7; i++) await w.look();
+  assert.deepEqual(changes, ['true→false'], 'a single false between trues is a blip; the last true has not held yet');
+  await w.look();
+  assert.deepEqual(changes, ['true→false', 'false→true']);
+});
+
+test('listening: true while something listens on the socket, false when nothing does', async () => {
+  const dir = tmp('listen');
+  const socket = `${dir}/s.sock`;
+  assert.equal(await listening(socket), false);
+  const server = net.createServer((c) => c.end());
+  await new Promise<void>((resolve) => server.listen(socket, resolve));
+  try {
+    assert.equal(await listening(socket), true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

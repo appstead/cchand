@@ -9,9 +9,9 @@ const tg = {
   token: sessionStorage.getItem('cchand-tg'),
   routes: JSON.parse(sessionStorage.getItem('cchand-tg-routes') ?? 'null'),
 };
-// A bot's Open button names the session it is about: `/?session=<id>`.
+// A bot's Open button names what it is about: `/?session=<id>`, or `/?open=settings` to sign Claude in again.
 const opened = new URLSearchParams(location.search).get('session');
-const openAt = /^[0-9a-f-]{36}$/.test(opened ?? '') ? `#/session/${opened}` : null;
+const openAt = /^[0-9a-f-]{36}$/.test(opened ?? '') ? `#/session/${opened}` : new URLSearchParams(location.search).get('open') === 'settings' ? '#/settings' : null;
 if (tg.initData || openAt) history.replaceState(null, '', `${location.pathname}${openAt ?? (tg.initData ? '#/sessions' : location.hash)}`);
 const inTelegram = () => tg.initData !== null || tg.token !== null;
 

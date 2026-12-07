@@ -78,7 +78,7 @@ export class BotControl {
   }
 
   /** Tells the paired person through the running bot; with no bot running, nothing is told. */
-  async notify(notice: { text: string; session?: string }): Promise<void> {
+  async notify(notice: { text: string; query?: string }): Promise<void> {
     await this.#bot?.notify(notice);
   }
 

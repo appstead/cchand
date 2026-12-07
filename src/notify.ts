@@ -8,8 +8,8 @@ import type { SessionId } from './session-id.js';
 export interface Notice {
   kind: NoticeKind;
   text: string;
-  /** The session it is about: the message's Open button goes to it. */
-  session?: SessionId;
+  /** Where the message's Open button takes the Mini App, as a query (`session=<id>`); none: its start. */
+  query?: string;
 }
 
 const KIND_OF: Readonly<Record<SessionEvent['kind'], NoticeKind>> = { 'needs-answer': 'needs-answer', stopped: 'finished', handed: 'moved', returned: 'moved', conflict: 'moved' };
@@ -20,16 +20,26 @@ export function noticeOf({ event, project }: { event: SessionEvent; project: str
   const kind = KIND_OF[event.kind];
   switch (event.kind) {
     case 'needs-answer':
-      return { kind, session: event.session, text: `❓ Needs your answer · ${name}${event.message === undefined ? '' : `\n${event.message}`}` };
+      return { kind, query: `session=${event.session}`, text: `❓ Needs your answer · ${name}${event.message === undefined ? '' : `\n${event.message}`}` };
     case 'stopped':
-      return { kind, session: event.session, text: `✅ Claude finished · ${name}` };
+      return { kind, query: `session=${event.session}`, text: `✅ Claude finished · ${name}` };
     case 'handed':
-      return { kind, session: event.session, text: `➡️ Handed to the server · ${name}` };
+      return { kind, query: `session=${event.session}`, text: `➡️ Handed to the server · ${name}` };
     case 'returned':
       return { kind, text: `⬅️ Back on the laptop · ${name}` };
     case 'conflict':
       return { kind, text: `⚠️ Conflict on return · ${name}\nBoth copies went on: the laptop's as it was, the server's as a new session.` };
   }
+}
+
+/** Claude's sign-in here ended (it was in, and now is out or ran out); null for any other change. */
+export function loginNotice({ from, to }: { from: string; to: string }): Notice | null {
+  if (from !== 'signed-in' || (to !== 'expired' && to !== 'signed-out')) return null;
+  return { kind: 'login', query: 'open=settings', text: '🔑 Claude’s sign-in on the server ended: nothing can be sent there until you sign in again' };
+}
+
+export function laptopNotice({ to }: { to: boolean }): Notice {
+  return { kind: 'laptop', text: to ? '💻 The laptop connected' : '💻 The laptop went away: sessions on the server go on' };
 }
 
 export interface NotifierArgs {

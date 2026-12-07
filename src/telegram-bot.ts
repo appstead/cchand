@@ -107,10 +107,10 @@ export class TelegramBot {
   }
 
   /** Tells the paired person, with a button to the session while the Mini App is reachable; no one paired, nothing sent. */
-  async notify({ text, session }: { text: string; session?: string }): Promise<void> {
+  async notify({ text, query }: { text: string; query?: string }): Promise<void> {
     const owner = await this.#owner();
     if (owner === null) return;
-    const url = this.#app === null ? null : session === undefined ? this.#app : `${this.#app}/?session=${session}`;
+    const url = this.#app === null ? null : query === undefined ? this.#app : `${this.#app}/?${query}`;
     await this.#send(owner.chatId, text, url === null ? {} : { reply_markup: { inline_keyboard: [[{ text: 'Open', web_app: { url } }]] } });
   }
 
