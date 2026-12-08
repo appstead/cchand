@@ -328,7 +328,7 @@ In **Settings → Tunnel for the Mini App**, choose one:
 |--------|-----------------------|-------|
 | **cloudflared** | `cloudflared` (pkg.cloudflare.com) | No account. A new `trycloudflare.com` address at each start; the bot follows it by itself. Cloudflare ends the TLS. |
 | **ngrok** | `ngrok`, then `ngrok config add-authtoken <token>` | Needs an ngrok account. ngrok ends the TLS. |
-| **ssh** (your own server) | a server with Caddy or nginx serving https on a name you own, proxying to a port on its loopback | Fill in its ssh host, its https address, and that port. The cchand server runs `ssh -R` to it with a key. Only you can read what passes. |
+| **ssh** (your own server) | a server with Caddy or nginx serving https on a name you own, proxying to a port on its loopback and passing the request's `Host` (nginx: `proxy_set_header Host $host;`; Caddy does it by itself) | Fill in its ssh host, its https address, and that port. The cchand server runs `ssh -R` to it with a key. Only you can read what passes. |
 
 Save. **Check:** the card shows the tunnel's https address.
 
