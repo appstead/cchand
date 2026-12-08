@@ -199,7 +199,7 @@ test('POST /api/tunnel: an unknown program or a server not filled in is refused,
 
 test('TunnelControl: a new choice ends the tunnel before it; the public host is the address\'s', async () => {
   const h = harness();
-  const ctl = new TunnelControl({ target: h.args.target, find: h.args.find, log: h.args.log, spawn: h.args.spawn });
+  const ctl = new TunnelControl({ target: () => h.args.target, find: h.args.find, log: h.args.log, spawn: h.args.spawn });
   ctl.apply({ ...DEFAULT_SETTINGS, tunnel: 'cloudflared' });
   await tick();
   h.procs[0]?.say('INF |  https://Big-Cat.trycloudflare.com  |');

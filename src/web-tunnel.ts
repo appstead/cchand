@@ -12,7 +12,8 @@ export interface TunnelState {
 }
 
 export class TunnelControl {
-  readonly #target: string;
+  /** Where the tunnel sends what it carries: known once the page server listens, which is before any tunnel runs. */
+  readonly #target: () => string;
   readonly #find: (command: string) => Promise<string | null>;
   readonly #spawn: Spawn | undefined;
   readonly #log: (line: string) => void;
@@ -21,7 +22,7 @@ export class TunnelControl {
   #choice: ServeSettings['tunnel'] = null;
   #problem: string | null = null;
 
-  constructor({ target, find, spawn, log, onUrl = () => undefined }: { target: string; find: (command: string) => Promise<string | null>; spawn?: Spawn; log: (line: string) => void; onUrl?: (url: string | null) => void }) {
+  constructor({ target, find, spawn, log, onUrl = () => undefined }: { target: () => string; find: (command: string) => Promise<string | null>; spawn?: Spawn; log: (line: string) => void; onUrl?: (url: string | null) => void }) {
     this.#target = target;
     this.#find = find;
     this.#spawn = spawn;
@@ -41,7 +42,7 @@ export class TunnelControl {
       this.#problem = kind;
       return;
     }
-    this.#tunnel = new Tunnel({ kind, target: this.#target, find: this.#find, log: this.#log, onUrl: this.#onUrl, ...(this.#spawn === undefined ? {} : { spawn: this.#spawn }) });
+    this.#tunnel = new Tunnel({ kind, target: this.#target(), find: this.#find, log: this.#log, onUrl: this.#onUrl, ...(this.#spawn === undefined ? {} : { spawn: this.#spawn }) });
   }
 
   state(): TunnelState {

@@ -92,10 +92,10 @@ function request({ port, method = 'GET', path: p, headers = {}, body }: { port: 
   });
 }
 
-async function web({ publicHost = () => null }: { publicHost?: () => string | null } = {}): Promise<{ port: number; stateDir: string; close: () => Promise<void> }> {
+async function web({ publicHost = () => null }: { publicHost?: () => string | null } = {}): Promise<{ port: number; tunnelPort: number; stateDir: string; close: () => Promise<void> }> {
   const stateDir = tmp('web-state');
-  const server = await serveWeb({ stateDir, listen: '127.0.0.1', port: 0, routes: webRoutes({ home: stateDir, runner: none, claudeRunner: none, laptopSocket: path.join(stateDir, 'laptop.sock'), cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined }), nowMs: () => NOW, publicHost });
-  return { port: (server.address() as AddressInfo).port, stateDir, close: () => new Promise((resolve) => server.close(() => resolve())) };
+  const servers = await serveWeb({ stateDir, listen: '127.0.0.1', port: 0, routes: webRoutes({ home: stateDir, runner: none, claudeRunner: none, laptopSocket: path.join(stateDir, 'laptop.sock'), cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined }), nowMs: () => NOW, publicHost });
+  return { port: (servers.page.address() as AddressInfo).port, tunnelPort: (servers.tunnel.address() as AddressInfo).port, stateDir, close: () => servers.close() };
 }
 
 const none: Runner = { run: async () => ({ code: 127, stdout: '', stderr: '' }) };
@@ -162,6 +162,34 @@ test('web: a Host that is not this server (DNS rebinding), a large body and bad 
     assert.equal(big.status, 413);
     const bad = await request({ port: w.port, method: 'POST', path: '/api/pair', headers: change, body: '{nope' });
     assert.deepEqual([bad.status, bad.json()['reason']], [400, 'bad_json']);
+  } finally {
+    await w.close();
+  }
+});
+
+test('web: all on the tunnel\'s listener is from outside: a loopback Host or no tunnel address is refused, and pairing and a cookie count for nothing', async () => {
+  let address: string | null = null;
+  const w = await web({ publicHost: () => address });
+  try {
+    const code = await createPairing({ stateDir: w.stateDir, nowMs: NOW });
+    const pair = (port: number, host: string) => request({ port, method: 'POST', path: '/api/pair', headers: { ...change, host }, body: JSON.stringify({ code }) });
+    // nginx by default names the loopback as the host and adds no proxy header: here it is still from outside.
+    for (const host of [`127.0.0.1:${w.tunnelPort}`, 'localhost', 'abc.trycloudflare.com']) {
+      const r = await pair(w.tunnelPort, host);
+      assert.deepEqual([r.status, r.json()['reason']], [421, 'wrong_host'], `no tunnel address yet: ${host}`);
+    }
+    address = 'abc.trycloudflare.com';
+    for (const host of [`127.0.0.1:${w.tunnelPort}`, 'localhost', '[::1]']) assert.deepEqual((await pair(w.tunnelPort, host)).json()['reason'], 'wrong_host', host);
+    const viaTunnel = await pair(w.tunnelPort, address);
+    assert.deepEqual([viaTunnel.status, viaTunnel.json()['reason']], [403, 'local_only']);
+    const page = await request({ port: w.tunnelPort, path: '/', headers: { host: address } });
+    assert.match(String(page.headers['content-security-policy']), /frame-ancestors https:\/\/web\.telegram\.org$/);
+    const paired = await pair(w.port, `localhost:${w.port}`);
+    assert.equal(paired.status, 200, 'the code was not spent through the tunnel');
+    const cookie = String(paired.headers['set-cookie']).split(';')[0] ?? '';
+    assert.equal((await request({ port: w.port, path: '/api/me', headers: { cookie } })).status, 200);
+    const me = await request({ port: w.tunnelPort, path: '/api/me', headers: { cookie, host: address } });
+    assert.deepEqual([me.status, me.json()['reason']], [401, 'not_signed_in'], 'a browser\'s cookie counts for nothing through the tunnel');
   } finally {
     await w.close();
   }

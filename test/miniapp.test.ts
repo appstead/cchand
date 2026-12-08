@@ -88,13 +88,15 @@ test('web: through the tunnel the Mini App signs in and gets the phone\'s calls 
     'GET /api/tunnel': async () => ({ status: 200, body: { ok: true } }),
   };
   const miniApp = new MiniAppSessions({ stateDir, nowMs: () => NOW, log: () => undefined });
-  const server = await serveWeb({ stateDir, listen: '127.0.0.1', port: 0, routes, nowMs: () => NOW, publicHost: () => 'abc.trycloudflare.com', miniApp });
-  const port = (server.address() as AddressInfo).port;
-  const outside = { host: 'abc.trycloudflare.com', 'cf-connecting-ip': '203.0.113.9' };
+  const servers = await serveWeb({ stateDir, listen: '127.0.0.1', port: 0, routes, nowMs: () => NOW, publicHost: () => 'abc.trycloudflare.com', miniApp });
+  // The tunnel's listener needs no proxy header to count as outside; the page's is where a browser comes.
+  const port = (servers.tunnel.address() as AddressInfo).port;
+  const page = (servers.page.address() as AddressInfo).port;
+  const outside = { host: 'abc.trycloudflare.com' };
   const change = { 'x-cchand': '1', 'content-type': 'application/json', origin: 'https://abc.trycloudflare.com' };
   try {
     assert.match(String((await request({ port, path: '/', headers: outside })).headers['content-security-policy']), /frame-ancestors https:\/\/web\.telegram\.org$/);
-    assert.match(String((await request({ port, path: '/' })).headers['content-security-policy']), /frame-ancestors 'none'$/);
+    assert.match(String((await request({ port: page, path: '/' })).headers['content-security-policy']), /frame-ancestors 'none'$/);
     assert.equal((await request({ port, path: '/api/me', headers: outside })).json['reason'], 'not_signed_in');
     const refused = await request({ port, method: 'POST', path: '/api/miniapp/auth', headers: { ...outside, ...change }, body: JSON.stringify({ initData: initData({ userId: 666 }) }) });
     assert.deepEqual([refused.status, refused.json['reason']], [403, 'not_paired']);
@@ -106,10 +108,10 @@ test('web: through the tunnel the Mini App signs in and gets the phone\'s calls 
     const tunnel = await request({ port, path: '/api/tunnel', headers: session });
     assert.deepEqual([tunnel.status, tunnel.json['reason']], [403, 'not_on_phone']);
     for (const key of ['POST /api/telegram/token', 'POST /api/telegram/token/clear', 'POST /api/telegram/pair', 'GET /api/tunnel', 'POST /api/tunnel']) assert.ok(!PHONE_ROUTES.has(key), key);
-    const local = await request({ port, method: 'POST', path: '/api/miniapp/auth', headers: { 'x-cchand': '1', 'content-type': 'application/json' }, body: JSON.stringify({ initData: initData() }) });
+    const local = await request({ port: page, method: 'POST', path: '/api/miniapp/auth', headers: { 'x-cchand': '1', 'content-type': 'application/json' }, body: JSON.stringify({ initData: initData() }) });
     assert.equal(local.status, 404, 'not off the tunnel');
-    assert.equal((await request({ port, path: '/api/me', headers: { [SESSION_HEADER]: String(signed.json['token']) } })).json['reason'], 'not_paired', 'off the tunnel only a cookie counts');
+    assert.equal((await request({ port: page, path: '/api/me', headers: { [SESSION_HEADER]: String(signed.json['token']) } })).json['reason'], 'not_paired', 'off the tunnel only a cookie counts');
   } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await servers.close();
   }
 });

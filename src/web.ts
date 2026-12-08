@@ -164,7 +164,33 @@ export function cameThroughTunnel({ headers, publicHost }: { headers: http.Incom
   return publicHost !== null && (headers.host ?? '').toLowerCase() === publicHost;
 }
 
-export async function serveWeb({ stateDir, listen, port, routes, nowMs, uiDir = UI_DIR, publicHost = () => null, miniApp }: WebArgs): Promise<http.Server> {
+/** Where the tunnel program sends what it carries: a listener of its own on the loopback, given by the system. */
+export const TUNNEL_LISTEN = '127.0.0.1';
+
+export interface WebServers {
+  /** The page for browsers: over `ssh -L` or Tailscale, paired with a code. */
+  page: http.Server;
+  /**
+   * The tunnel's way in. All that comes here is from outside, whatever its headers say, so no proxy setting can make a
+   * request look local; its `Host` must be the tunnel's address.
+   */
+  tunnel: http.Server;
+  close(): Promise<void>;
+}
+
+async function listenOn({ server, port, host }: { server: http.Server; port: number; host: string }): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+}
+
+const closeServer = (server: http.Server): Promise<void> => new Promise((resolve) => server.close(() => resolve()));
+
+export async function serveWeb({ stateDir, listen, port, routes, nowMs, uiDir = UI_DIR, publicHost = () => null, miniApp }: WebArgs): Promise<WebServers> {
   // Pairing reads and writes one file; one at a time, so two guesses cannot both spend the same try.
   let pairingQueue: Promise<unknown> = Promise.resolve();
 
@@ -183,11 +209,12 @@ export async function serveWeb({ stateDir, listen, port, routes, nowMs, uiDir = 
     reply({ res, status: 200, body: { ok: true, device: { id: r.device.id, name: r.device.name } }, headers: { 'set-cookie': `${COOKIE}=${r.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${COOKIE_MAX_AGE_S}` } });
   }
 
-  async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  async function handle({ req, res, fromTunnel }: { req: http.IncomingMessage; res: http.ServerResponse; fromTunnel: boolean }): Promise<void> {
     const tunnelHost = publicHost();
-    const viaTunnel = cameThroughTunnel({ headers: req.headers, publicHost: tunnelHost });
+    const viaTunnel = fromTunnel || cameThroughTunnel({ headers: req.headers, publicHost: tunnelHost });
     const named = (req.headers.host ?? '').toLowerCase();
-    if (!isOwnHost({ host: req.headers.host, listen }) && !(tunnelHost !== null && named === tunnelHost)) return refuse({ res, status: 421, reason: 'wrong_host', message: 'not this server' });
+    const isTunnels = tunnelHost !== null && named === tunnelHost;
+    if (fromTunnel ? !isTunnels : !isOwnHost({ host: req.headers.host, listen }) && !isTunnels) return refuse({ res, status: 421, reason: 'wrong_host', message: 'not this server' });
     const url = new URL(req.url ?? '/', 'http://cchand');
     const method = req.method ?? 'GET';
     if (!url.pathname.startsWith('/api/')) {
@@ -234,21 +261,26 @@ export async function serveWeb({ stateDir, listen, port, routes, nowMs, uiDir = 
     reply({ res, status: r.status, body: r.body });
   }
 
-  const server = http.createServer((req, res) => {
-    handle(req, res).catch((e: unknown) => {
-      if (e instanceof BodyError) return refuse({ res, status: e.status, reason: e.reason, message: e.message });
-      process.stderr.write(`cchand serve: ${req.method ?? '?'} ${(req.url ?? '').slice(0, 100)} failed: ${e instanceof Error ? e.message : String(e)}\n`);
-      if (!res.headersSent) refuse({ res, status: 500, reason: 'internal', message: 'the server failed; its log says why' });
-      else res.destroy();
+  const create = (fromTunnel: boolean): http.Server => {
+    const server = http.createServer((req, res) => {
+      handle({ req, res, fromTunnel }).catch((e: unknown) => {
+        if (e instanceof BodyError) return refuse({ res, status: e.status, reason: e.reason, message: e.message });
+        process.stderr.write(`cchand serve: ${req.method ?? '?'} ${(req.url ?? '').slice(0, 100)} failed: ${e instanceof Error ? e.message : String(e)}\n`);
+        if (!res.headersSent) refuse({ res, status: 500, reason: 'internal', message: 'the server failed; its log says why' });
+        else res.destroy();
+      });
     });
-  });
-  server.requestTimeout = 60_000;
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, listen, () => {
-      server.off('error', reject);
-      resolve();
-    });
-  });
-  return server;
+    server.requestTimeout = 60_000;
+    return server;
+  };
+  const page = create(false);
+  const tunnel = create(true);
+  await listenOn({ server: page, port, host: listen });
+  try {
+    await listenOn({ server: tunnel, port: 0, host: TUNNEL_LISTEN });
+  } catch (e) {
+    await closeServer(page);
+    throw new Error('opening the tunnel\'s listener', { cause: e });
+  }
+  return { page, tunnel, close: async () => void (await Promise.all([closeServer(page), closeServer(tunnel)])) };
 }

@@ -13,7 +13,7 @@ import { serverPaths } from './server-paths.js';
 import { acceptTrust } from './tmux.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 import { claudeDir } from './sessions.js';
-import { serveWeb } from './web.js';
+import { serveWeb, TUNNEL_LISTEN, type WebServers } from './web.js';
 import { TunnelControl, tunnelRoutes } from './web-tunnel.js';
 import { BotControl, telegramRoutes } from './web-telegram.js';
 import { MiniAppSessions } from './web-miniapp.js';
@@ -230,8 +230,13 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
   const shown = listen.includes(':') ? `[${listen}]` : listen;
   const log = (line: string): void => io.err(`${line}\n`);
   const bot = new BotControl({ stateDir, nowMs: Date.now, log });
+  let servers: WebServers | undefined;
   const tunnel = new TunnelControl({
-    target: `${shown}:${port}`,
+    target: () => {
+      const a = servers?.tunnel.address();
+      if (a === null || a === undefined || typeof a === 'string') throw new Error('the tunnel\'s listener is not open');
+      return `${TUNNEL_LISTEN}:${a.port}`;
+    },
     find: (command) => findOnPath({ command }),
     log,
     onUrl: (url) => {
@@ -239,7 +244,7 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
       bot.setApp(url);
     },
   });
-  const server = await serveWeb({ stateDir, listen, port, routes: { ...routes, ...telegramRoutes({ stateDir, control: bot, nowMs: Date.now }), ...tunnelRoutes({ stateDir, control: tunnel }) }, nowMs: Date.now, publicHost: () => tunnel.publicHost(), miniApp: new MiniAppSessions({ stateDir, nowMs: Date.now, log }) });
+  servers = await serveWeb({ stateDir, listen, port, routes: { ...routes, ...telegramRoutes({ stateDir, control: bot, nowMs: Date.now }), ...tunnelRoutes({ stateDir, control: tunnel }) }, nowMs: Date.now, publicHost: () => tunnel.publicHost(), miniApp: new MiniAppSessions({ stateDir, nowMs: Date.now, log }) });
   tunnel.apply(await readServeSettings(stateDir));
   await bot.restart();
   const enabled = async (kind: NoticeKind): Promise<boolean> => (await readServeSettings(stateDir)).notify[kind];
@@ -265,7 +270,7 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
   for (const w of watches) w.stop();
   tunnel.dispose();
   bot.stop();
-  await new Promise<void>((resolve) => server.close(() => resolve()));
+  await servers.close();
   return 0;
 }
 
