@@ -1,0 +1,358 @@
+// The handoff commands as a user types them: arguments in, a short report out. `accept` and `release` run on the
+// server for the laptop's `push` and `pull`, and answer with one JSON line the laptop reads.
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { LOCAL_SOCKET, runTunnel, serveClient } from './connect.js';
+import { localRunner } from './exec.js';
+import { handoffsIn, isHost, readHandoff } from './handoff.js';
+import { pullSession, pushSession, type Failure } from './laptop.js';
+import { shellQuote, sshRemote } from './remote.js';
+import { accept, release, releaseDone } from './server.js';
+import { projectHere, recordMove } from './moves.js';
+import { serverPaths } from './server-paths.js';
+import { acceptTrust } from './tmux.js';
+import { parseSessionId, type SessionId } from './session-id.js';
+import { claudeDir } from './sessions.js';
+import { serveWeb, TUNNEL_LISTEN, type WebServers } from './web.js';
+import { TunnelControl, tunnelRoutes } from './web-tunnel.js';
+import { BotControl, telegramRoutes } from './web-telegram.js';
+import { MiniAppSessions } from './web-miniapp.js';
+import { laptopNotice, loginNotice, Notifier, type Notice } from './notify.js';
+import { listening, Watch } from './watch.js';
+import { checkReadiness } from './readiness.js';
+import { findOnPath } from './tunnel.js';
+import { readServeSettings, type NoticeKind } from './serve-settings.js';
+import { claudeRunnerFor, webRoutes } from './web-api.js';
+import { laptopSocket } from './laptop-link.js';
+import { createPairing, PAIRING_TTL_MS } from './web-auth.js';
+import { botStatus, clearBotToken, setBotToken } from './telegram-token.js';
+
+export interface Io {
+  out(text: string): void;
+  err(text: string): void;
+  cwd: string;
+  env: Readonly<Record<string, string | undefined>>;
+  home: string;
+  cli: { node: string; script: string };
+  /** One line the user types without it showing (from a terminal), or the first line of piped input; null on Ctrl-C. */
+  readSecret: (prompt: string) => Promise<string | null>;
+}
+
+type Flags = { positional: string[]; options: Map<string, string | true> };
+
+/** `--name value` options from `known`, the rest positional; an unknown option or a missing value is an error. */
+function parseFlags(args: readonly string[], known: Readonly<Record<string, 'value' | 'flag'>>): Flags | string {
+  const positional: string[] = [];
+  const options = new Map<string, string | true>();
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? '';
+    if (!a.startsWith('--')) {
+      positional.push(a);
+      continue;
+    }
+    const kind = known[a];
+    if (kind === undefined) return `unknown option: ${a}`;
+    if (kind === 'flag') {
+      options.set(a, true);
+      continue;
+    }
+    const value = args[++i];
+    if (value === undefined) return `${a} needs a value`;
+    options.set(a, value);
+  }
+  return { positional, options };
+}
+
+function sessionArg(flags: Flags, io: Io, { required }: { required: boolean }): SessionId | null | 'bad' {
+  if (flags.positional.length > 1) {
+    io.err(`one session at a time, not ${flags.positional.length}\n`);
+    return 'bad';
+  }
+  const [word] = flags.positional;
+  if (word === undefined) {
+    if (required) io.err('name the session: its id\n');
+    return required ? 'bad' : null;
+  }
+  const id = parseSessionId(word);
+  if (id === null) io.err(`not a session id: ${word}\n`);
+  return id ?? 'bad';
+}
+
+const printable = (words: readonly string[]): string => words.map((w) => (/^[A-Za-z0-9_./=:@-]+$/.test(w) ? w : shellQuote(w))).join(' ');
+
+function reportFailure(io: Io, f: Failure): number {
+  io.err(`${f.message}\n`);
+  for (const x of f.findings ?? []) io.err(`  ${x.file}${x.line === undefined ? '' : `:${x.line}`}: ${x.what}${x.excerpt === undefined ? '' : ` (${x.excerpt})`}\n`);
+  if (f.readiness !== undefined) {
+    io.err(`  claude: ${f.readiness.claude ?? 'not installed'}\n  login: ${f.readiness.login.state}\n`);
+    if (f.readiness.claude !== null && f.readiness.login.state !== 'signed-in') io.err('  sign in there with: ssh -t <host> \'CLAUDE_CONFIG_DIR=~/.cchand/claude claude auth login\'\n');
+  }
+  return 1;
+}
+
+const laptopPaths = (io: Io) => ({ claudeDir: claudeDir({ env: io.env, home: io.home }), stateDir: path.join(io.home, '.cchand') });
+
+export async function push(args: readonly string[], io: Io): Promise<number> {
+  const flags = parseFlags(args, { '--to': 'value' });
+  if (typeof flags === 'string') return (io.err(`${flags}\n`), 2);
+  const id = sessionArg(flags, io, { required: false });
+  const host = flags.options.get('--to');
+  if (id === 'bad') return 2;
+  if (typeof host !== 'string' || !isHost(host)) return (io.err('say where to: --to <ssh host>\n'), 2);
+  const r = await pushSession({ ...laptopPaths(io), home: io.home, remote: sshRemote(host), cli: io.cli, nowMs: Date.now(), id, cwd: io.cwd });
+  if (!r.ok) return reportFailure(io, r);
+  io.out(`Sent ${r.id} to ${host}${r.wholeHistory ? ' (with the whole history of the repository)' : ''}.\nJoin it: ${printable(r.attach)}\n`);
+  if (r.hooksWithLocalPaths.length > 0) io.out(`These hooks name paths of this machine and will not find them there: ${r.hooksWithLocalPaths.join(', ')}\n`);
+  for (const s of r.settingsSkipped) io.out(`Not sent: ${s}\n`);
+  return 0;
+}
+
+export async function pull(args: readonly string[], io: Io): Promise<number> {
+  const flags = parseFlags(args, { '--from': 'value' });
+  if (typeof flags === 'string') return (io.err(`${flags}\n`), 2);
+  const named = sessionArg(flags, io, { required: false });
+  if (named === 'bad') return 2;
+  const paths = laptopPaths(io);
+  let id = named;
+  let host = flags.options.get('--from');
+  if (id === null) {
+    const here = await handoffsIn({ stateDir: paths.stateDir, cwd: io.cwd });
+    if (here.length !== 1) return (io.err(here.length === 0 ? `no session of ${io.cwd} was sent from here\n` : `${here.length} sessions of ${io.cwd} are away: name one\n`), 2);
+    id = here[0]?.id ?? null;
+    host ??= here[0]?.host;
+  }
+  if (id === null) return 2;
+  host ??= (await readHandoff({ stateDir: paths.stateDir, id }))?.host;
+  if (typeof host !== 'string' || !isHost(host)) return (io.err(`session ${id} was not sent from here\n`), 2);
+  const r = await pullSession({ ...paths, remote: sshRemote(host), id });
+  if (!r.ok) return reportFailure(io, r);
+  const o = r.outcome;
+  const what =
+    o.kind === 'forked'
+      ? `both copies went on: this one is as it was, and the server's is now session ${o.fork.id} (claude --resume ${o.fork.id})`
+      : o.kind === 'here-ahead'
+        ? 'this copy holds more than the server: it is kept as it is'
+        : o.kind === 'updated'
+          ? `the server's transcript is in place; the one it replaced is kept as ${o.kept ?? 'a copy'}`
+          : o.kind === 'created'
+            ? "the server's transcript is in place"
+            : 'the transcript is the same as here';
+  io.out(`Back: ${r.id}: ${what}.\n`);
+  if (r.writtenHereAfterHandoff) io.out('This copy was written after it was sent: two machines wrote the session.\n');
+  if (r.branch !== null) {
+    io.out(`The server's work is on the branch ${r.branch}; your checkout is untouched.\n`);
+    io.out(`  see it:  git log --oneline ${r.from === '' ? 'HEAD' : r.from}..${r.branch}\n`);
+    io.out(`  take it: git stash push -u && git switch ${r.branch}   (the stashed changes are in its first commits)\n`);
+  }
+  if (r.serverNote !== undefined) io.err(`${r.serverNote}\n`);
+  return 0;
+}
+
+/** Opens the tunnel and answers the server until Ctrl-C. */
+export async function connect(args: readonly string[], io: Io): Promise<number> {
+  const flags = parseFlags(args, { '--to': 'value' });
+  if (typeof flags === 'string') return (io.err(`${flags}\n`), 2);
+  const host = flags.options.get('--to');
+  if (flags.positional.length > 0 || typeof host !== 'string' || !isHost(host)) return (io.err('say where to: cchand connect --to <ssh host>\n'), 2);
+  const paths = laptopPaths(io);
+  const socket = path.join(paths.stateDir, LOCAL_SOCKET);
+  const server = await serveClient({ socket, ctx: { ...paths, home: io.home, nowMs: Date.now, host, cli: io.cli } });
+  const stopped = new Promise<void>((resolve) => {
+    process.once('SIGINT', resolve);
+    process.once('SIGTERM', resolve);
+  });
+  io.out(`The server can now ask this laptop for its sessions, and only that; every request is logged in ${path.join(paths.stateDir, 'client.log')}. Ctrl-C closes it.\n`);
+  await runTunnel({ remote: sshRemote(host), localSocket: socket, say: (line) => io.out(`${line}\n`), stopped });
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return 0;
+}
+
+const realPause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+const answer = (io: Io, value: object, ok: boolean): number => (io.out(`${JSON.stringify(value)}\n`), ok ? 0 : 1);
+
+export async function acceptCommand(args: readonly string[], io: Io): Promise<number> {
+  const flags = parseFlags(args, {});
+  if (typeof flags === 'string') return (io.err(`${flags}\n`), 2);
+  const id = sessionArg(flags, io, { required: true });
+  if (id === 'bad' || id === null) return 2;
+  const r = await accept({ home: io.home, id, cli: io.cli, runner: localRunner });
+  if (!r.ok) return answer(io, r, false);
+  const trust = await acceptTrust({ runner: localRunner, id, worktree: serverPaths(io.home).workOf(id), repo: r.repo, pause: realPause });
+  await recordMove({ home: io.home, id, kind: 'handed', nowMs: Date.now(), project: await projectHere({ home: io.home, id }) });
+  return answer(io, { ...r, trust }, true);
+}
+
+export async function releaseCommand(args: readonly string[], io: Io): Promise<number> {
+  const flags = parseFlags(args, { '--done': 'flag' });
+  if (typeof flags === 'string') return (io.err(`${flags}\n`), 2);
+  const id = sessionArg(flags, io, { required: true });
+  if (id === 'bad' || id === null) return 2;
+  if (!flags.options.has('--done')) {
+    const r = await release({ home: io.home, id, runner: localRunner, nowMs: Date.now() });
+    return answer(io, r, r.ok);
+  }
+  // Read before the checkout goes: it names the repository.
+  const project = await projectHere({ home: io.home, id });
+  const r = await releaseDone({ home: io.home, id });
+  if (r.ok) await recordMove({ home: io.home, id, kind: 'returned', nowMs: Date.now(), project });
+  return answer(io, r, r.ok);
+}
+
+export const DEFAULT_PORT = 7433;
+
+/**
+ * Where the UI may listen: loopback, or a Tailscale address (100.64.0.0/10, fd7a:115c:a1e0::/48). Never a wildcard
+ * or a public address: the page drives sessions and their code.
+ */
+export function isPrivateListen(address: string): boolean {
+  if (address === '127.0.0.1' || address === '::1' || address === 'localhost') return true;
+  const v4 = /^100\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(address);
+  if (v4 !== null) return v4.slice(1).every((n) => Number(n) <= 255) && Number(v4[1]) >= 64 && Number(v4[1]) <= 127;
+  return /^fd7a:115c:a1e0:[0-9a-f:]*$/i.test(address);
+}
+
+const stateOf = (io: Io): string => path.join(io.home, '.cchand');
+
+const codeLine = (code: string): string => `Pairing code: ${code} (one browser, within ${PAIRING_TTL_MS / 60_000} minutes)\n`;
+
+/** Runs the web UI until Ctrl-C, and prints a pairing code for the first browser. */
+export async function serve(args: readonly string[], io: Io): Promise<number> {
+  const flags = parseFlags(args, { '--listen': 'value', '--port': 'value' });
+  if (typeof flags === 'string') return (io.err(`${flags}\n`), 2);
+  const listen = flags.options.get('--listen') ?? '127.0.0.1';
+  const portText = flags.options.get('--port') ?? String(DEFAULT_PORT);
+  const port = typeof portText === 'string' && /^\d{1,5}$/.test(portText) ? Number(portText) : NaN;
+  if (flags.positional.length > 0 || typeof listen !== 'string' || !isPrivateListen(listen)) return (io.err('--listen takes 127.0.0.1, ::1 or a Tailscale address; the UI never listens publicly\n'), 2);
+  if (!(port >= 1 && port <= 65535)) return (io.err('--port takes a number from 1 to 65535\n'), 2);
+  const stateDir = stateOf(io);
+  const routes = webRoutes({ home: io.home, runner: localRunner, claudeRunner: claudeRunnerFor(io.home), laptopSocket: laptopSocket(stateDir), cli: io.cli, nowMs: Date.now, log: (line) => io.err(`${line}\n`), pause: realPause });
+  const shown = listen.includes(':') ? `[${listen}]` : listen;
+  const log = (line: string): void => io.err(`${line}\n`);
+  const bot = new BotControl({ stateDir, nowMs: Date.now, log });
+  let servers: WebServers | undefined;
+  const tunnel = new TunnelControl({
+    target: () => {
+      const a = servers?.tunnel.address();
+      if (a === null || a === undefined || typeof a === 'string') throw new Error('the tunnel\'s listener is not open');
+      return `${TUNNEL_LISTEN}:${a.port}`;
+    },
+    find: (command) => findOnPath({ command }),
+    log,
+    onUrl: (url) => {
+      log(url === null ? 'cchand serve: the tunnel has no address now' : `cchand serve: the tunnel's address is ${url}`);
+      bot.setApp(url);
+    },
+  });
+  servers = await serveWeb({ stateDir, listen, port, routes: { ...routes, ...telegramRoutes({ stateDir, control: bot, nowMs: Date.now }), ...tunnelRoutes({ stateDir, control: tunnel }) }, nowMs: Date.now, publicHost: () => tunnel.publicHost(), miniApp: new MiniAppSessions({ stateDir, nowMs: Date.now, log }) });
+  tunnel.apply(await readServeSettings(stateDir));
+  await bot.restart();
+  const enabled = async (kind: NoticeKind): Promise<boolean> => (await readServeSettings(stateDir)).notify[kind];
+  const tell = async (notice: Notice | null): Promise<void> => {
+    if (notice !== null && (await enabled(notice.kind))) await bot.notify(notice);
+  };
+  const notifier = new Notifier({ stateDir, projectOf: (id) => projectHere({ home: io.home, id }), enabled, send: (notice) => bot.notify(notice), log });
+  await notifier.start();
+  const watches = [
+    new Watch({ probe: async () => (await checkReadiness({ runner: claudeRunnerFor(io.home), nowMs: Date.now() })).login.state, everyMs: 10 * 60_000, onChange: (c) => tell(loginNotice(c)), log }),
+    new Watch({ probe: () => listening(laptopSocket(stateDir)), everyMs: 30_000, settle: 2, onChange: (c) => tell(laptopNotice(c)), log }),
+  ];
+  for (const w of watches) w.start();
+  io.out(`cchand UI: http://${shown}:${port}\n`);
+  if (listen === '127.0.0.1' || listen === '::1' || listen === 'localhost') io.out(`  from the laptop: ssh -N -L ${port}:${listen === '::1' ? '[::1]' : '127.0.0.1'}:${port} <this host>, then http://localhost:${port}\n`);
+  io.out(codeLine(await createPairing({ stateDir, nowMs: Date.now() })));
+  io.out('A new code: cchand pair. Ctrl-C stops the UI.\n');
+  await new Promise<void>((resolve) => {
+    process.once('SIGINT', resolve);
+    process.once('SIGTERM', resolve);
+  });
+  notifier.stop();
+  for (const w of watches) w.stop();
+  tunnel.dispose();
+  bot.stop();
+  await servers.close();
+  return 0;
+}
+
+/** A new pairing code for the running UI; the one before it stops working. */
+export async function pair(args: readonly string[], io: Io): Promise<number> {
+  if (args.length > 0) return (io.err('cchand pair takes no arguments\n'), 2);
+  io.out(codeLine(await createPairing({ stateDir: stateOf(io), nowMs: Date.now() })));
+  return 0;
+}
+
+/**
+ * `cchand telegram` says whether a bot token is stored; `cchand telegram token` stores one, read without echo, never
+ * from the command line (where `ps` and the shell's history would keep it); `--clear` removes it.
+ */
+export async function telegram(args: readonly string[], io: Io): Promise<number> {
+  const flags = parseFlags(args, { '--clear': 'flag' });
+  if (typeof flags === 'string') return (io.err(`${flags}\n`), 2);
+  const stateDir = stateOf(io);
+  const [sub, ...rest] = flags.positional;
+  if (sub === undefined && !flags.options.has('--clear')) {
+    const s = await botStatus(stateDir);
+    io.out(s.set ? `Telegram bot: ${s.botId} (token stored)\n` : 'Telegram bot: no token stored. Add one: cchand telegram token\n');
+    return 0;
+  }
+  if (sub !== 'token' || rest.length > 0) return (io.err('usage: cchand telegram [token [--clear]]   (the token is read from the terminal or stdin, never an argument)\n'), 2);
+  if (flags.options.has('--clear')) {
+    await clearBotToken(stateDir);
+    io.out('Telegram bot token removed.\n');
+    return 0;
+  }
+  const typed = await io.readSecret('Bot token from BotFather (not shown): ');
+  if (typed === null) return (io.err('nothing stored\n'), 1);
+  const r = await setBotToken({ stateDir, token: typed });
+  if (!r.ok) return (io.err(`${r.message}\n`), 1);
+  io.out(`Stored the token of bot ${r.botId}. A running cchand serve uses it once restarted.\n`);
+  return 0;
+}
+
+/** Reads a line from a terminal with echo off, or the first line of piped input. */
+async function readSecretLine(prompt: string): Promise<string | null> {
+  const input = process.stdin;
+  if (!input.isTTY) {
+    let text = '';
+    for await (const chunk of input) {
+      text += String(chunk);
+      if (text.includes('\n') || text.length > 4096) break;
+    }
+    return text.split('\n')[0] ?? '';
+  }
+  process.stderr.write(prompt);
+  input.setRawMode(true);
+  input.resume();
+  try {
+    return await new Promise<string | null>((resolve) => {
+      let line = '';
+      const onData = (data: Buffer): void => {
+        for (const ch of data.toString('utf8')) {
+          if (ch === '\u0003') return finish(null);
+          if (ch === '\r' || ch === '\n') return finish(line);
+          if (ch === '\u007f' || ch === '\b') line = line.slice(0, -1);
+          else if (line.length < 4096) line += ch;
+        }
+      };
+      const finish = (value: string | null): void => {
+        input.off('data', onData);
+        resolve(value);
+      };
+      input.on('data', onData);
+    });
+  } finally {
+    input.setRawMode(false);
+    input.pause();
+    process.stderr.write('\n');
+  }
+}
+
+export const realIo = (cli: { node: string; script: string }): Io => ({
+  out: (t) => process.stdout.write(t),
+  err: (t) => process.stderr.write(t),
+  cwd: process.cwd(),
+  env: process.env,
+  home: os.homedir(),
+  cli,
+  readSecret: readSecretLine,
+});
