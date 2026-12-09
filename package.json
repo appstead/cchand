@@ -2,7 +2,7 @@
   "name": "cchand",
   "version": "0.0.0",
   "description": "Move a Claude Code session, with its context and unsaved work, between a laptop and a server",
-  "license": "MIT",
+  "license": "AGPL-3.0-or-later",
   "type": "module",
   "engines": { "node": ">=22" },
   "bin": { "cchand": "dist/src/cli.js" },
