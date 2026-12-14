@@ -404,6 +404,11 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
     if (flags.options.has('--print')) return (io.out(`${JSON.stringify(r.owner)}\n`), 0);
     return (io.out(`cchand serve ${r.started ? 'started' : 'runs'} (pid ${r.owner.pid}), in tmux: tmux attach -t ${UI_SESSION}\n`), 0);
   }
+  // Listened for from the start: a stop that comes while it starts still takes owner.json away.
+  const stopped = new Promise<void>((resolve) => {
+    process.once('SIGINT', resolve);
+    process.once('SIGTERM', resolve);
+  });
   const routes = webRoutes({ home: io.home, runner: localRunner, claudeRunner: claudeRunnerFor(io.home), cli: io.cli, nowMs: Date.now, log: (line) => io.err(`${line}\n`), pause: realPause });
   const shown = listen.includes(':') ? `[${listen}]` : listen;
   const log = (line: string): void => io.err(`${line}\n`);
@@ -456,10 +461,7 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
   if (listen === '127.0.0.1' || listen === '::1' || listen === 'localhost') io.out(`  from the laptop: ssh -N -L ${port}:${listen === '::1' ? '[::1]' : '127.0.0.1'}:${port} <this host>, then http://localhost:${port}\n`);
   io.out(codeLine(await createPairing({ stateDir, nowMs: Date.now() })));
   io.out('A new code: cchand pair. Ctrl-C stops the UI.\n');
-  await new Promise<void>((resolve) => {
-    process.once('SIGINT', resolve);
-    process.once('SIGTERM', resolve);
-  });
+  await stopped;
   notifier.stop();
   for (const w of watches) w.stop();
   clearInterval(pruning);
