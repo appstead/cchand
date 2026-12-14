@@ -17,7 +17,9 @@ import { cchandVersion } from './version.js';
 import { ensureServe, serveLog, UI_SESSION } from './serve-ensure.js';
 import { cchandCommand } from './hook.js';
 import { serveEmbed } from './embed.js';
-import { embedRoutes } from './embed-api.js';
+import { embedRoutes, proxyToServers } from './embed-api.js';
+import { HostLink, Links } from './host-link.js';
+import { knownServers } from './servers.js';
 import { shellQuote, sshRemote } from './remote.js';
 import { accept, release, releaseDone } from './server.js';
 import { projectHere, recordMove } from './moves.js';
@@ -401,7 +403,7 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
     const command = `${cchandCommand(io.cli)} serve ${passed.map(shellQuote).join(' ')} >> ${shellQuote(serveLog(stateDir))} 2>&1`;
     const r = await ensureServe({ stateDir, runner: localRunner, command, nowMs: Date.now, pause: realPause });
     if (!r.ok) return answer(io, r, false);
-    if (flags.options.has('--print')) return (io.out(`${JSON.stringify(r.owner)}\n`), 0);
+    if (flags.options.has('--print')) return (io.out(`${JSON.stringify({ ...r.owner, started: r.started })}\n`), 0);
     return (io.out(`cchand serve ${r.started ? 'started' : 'runs'} (pid ${r.owner.pid}), in tmux: tmux attach -t ${UI_SESSION}\n`), 0);
   }
   // Listened for from the start: a stop that comes while it starts still takes owner.json away.
@@ -479,8 +481,12 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
 async function embed(io: Io): Promise<number> {
   // ssh cannot forward a Unix socket on Windows, and cchand talks to its servers through them.
   if (process.platform === 'win32') return (io.err('cchand needs macOS or Linux\n'), 1);
-  const laptop = await ensureLaptop({ stateDir: laptopPaths(io).stateDir, hostname: os.hostname() });
-  const server = await serveEmbed({ routes: embedRoutes({ laptop, version: await cchandVersion() }), log: (line) => io.err(`${line}\n`) });
+  const { stateDir } = laptopPaths(io);
+  const laptop = await ensureLaptop({ stateDir, hostname: os.hostname() });
+  const log = (line: string): void => io.err(`${line}\n`);
+  const links = new Links((host) => new HostLink({ host, stateDir, log }));
+  links.sync(await knownServers({ stateDir }));
+  const server = await serveEmbed({ routes: embedRoutes({ stateDir, laptop, version: await cchandVersion(), links }), fallback: proxyToServers({ links }), log });
   // Listened for before the line goes out: the editor may stop it as soon as it reads it.
   const stopped = new Promise<void>((resolve) => {
     process.stdin.once('end', resolve);
@@ -492,7 +498,7 @@ async function embed(io: Io): Promise<number> {
   io.out(`${JSON.stringify({ port: server.port, token: server.token })}\n`);
   await stopped;
   process.stdin.destroy();
-  await server.close();
+  await Promise.all([server.close(), links.stopAll()]);
   return 0;
 }
 

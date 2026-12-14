@@ -129,9 +129,9 @@ test('cchand serve --ensure --print: starts serve in tmux once, prints owner.jso
     const first = await run();
     assert.equal(first.code, 0, first.out);
     const owner = await readOwner({ stateDir });
-    assert.deepEqual(JSON.parse(first.out), owner);
+    assert.deepEqual(JSON.parse(first.out), { ...owner, started: true });
     const second = await run();
-    assert.deepEqual(JSON.parse(second.out), owner, 'the same serve');
+    assert.deepEqual(JSON.parse(second.out), { ...owner, started: false }, 'the same serve');
   } finally {
     const owner = await readOwner({ stateDir });
     if (owner !== null) process.kill(owner.pid, 'SIGTERM');

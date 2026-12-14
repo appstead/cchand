@@ -91,6 +91,11 @@ export async function clearHandoff({ stateDir, id }: { stateDir: string; id: Ses
 
 /** The sessions handed off from this machine whose working directory is `cwd`. */
 export async function handoffsIn({ stateDir, cwd }: { stateDir: string; cwd: string }): Promise<Handoff[]> {
+  return (await allHandoffs({ stateDir })).filter((h) => h.cwd === cwd);
+}
+
+/** Every session handed off from this machine. */
+export async function allHandoffs({ stateDir }: { stateDir: string }): Promise<Handoff[]> {
   let names: string[];
   try {
     names = await fs.promises.readdir(path.join(stateDir, 'handoffs'));
@@ -103,7 +108,7 @@ export async function handoffsIn({ stateDir, cwd }: { stateDir: string; cwd: str
     const id = name.endsWith('.json') ? parseSessionId(name.slice(0, -'.json'.length)) : null;
     if (id === null) continue;
     const handoff = await readHandoff({ stateDir, id });
-    if (handoff?.cwd === cwd) found.push(handoff);
+    if (handoff !== null) found.push(handoff);
   }
   return found;
 }

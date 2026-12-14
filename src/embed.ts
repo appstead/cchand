@@ -38,6 +38,9 @@ export interface EmbedReply {
 /** An API call of the embedded page, keyed `GET /api/x`. */
 export type EmbedRoutes = Readonly<Record<string, (req: { query: URLSearchParams; body: unknown }) => Promise<EmbedReply>>>;
 
+/** A call no fixed route takes, by its path (the proxy to a server); null when it is none of its either. */
+export type EmbedFallback = (req: { method: string; path: string; query: URLSearchParams; body: unknown }) => Promise<EmbedReply | null>;
+
 export interface EmbedServer {
   port: number;
   token: string;
@@ -66,7 +69,7 @@ async function readBody(req: http.IncomingMessage): Promise<unknown> {
   }
 }
 
-export async function serveEmbed({ routes, uiDir = UI_DIR, log }: { routes: EmbedRoutes; uiDir?: string; log: (line: string) => void }): Promise<EmbedServer> {
+export async function serveEmbed({ routes, fallback = async () => null, uiDir = UI_DIR, log }: { routes: EmbedRoutes; fallback?: EmbedFallback; uiDir?: string; log: (line: string) => void }): Promise<EmbedServer> {
   const token = randomBytes(32).toString('base64url');
   let port = 0;
   const send = (res: http.ServerResponse, status: number, body: object): void => {
@@ -90,11 +93,11 @@ export async function serveEmbed({ routes, uiDir = UI_DIR, log }: { routes: Embe
     }
     const given = req.headers[TOKEN_HEADER];
     if (typeof given !== 'string' || !sameToken(given, token)) return refuse(res, 403, 'no_token', 'this page lost its session: open cchand again from the editor');
-    const route = routes[`${method} ${url.pathname}`];
-    if (route === undefined) return refuse(res, 404, 'not_found', 'no such call');
     const body = method === 'GET' ? null : await readBody(req);
     if (body === undefined) return refuse(res, 400, 'bad_request', 'the request is not JSON of at most 1 MiB');
-    const r = await route({ query: url.searchParams, body });
+    const route = routes[`${method} ${url.pathname}`];
+    const r = route === undefined ? await fallback({ method, path: url.pathname, query: url.searchParams, body }) : await route({ query: url.searchParams, body });
+    if (r === null) return refuse(res, 404, 'not_found', 'no such call');
     send(res, r.status, r.body);
   }
 
