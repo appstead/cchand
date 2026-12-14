@@ -1,5 +1,7 @@
 // The Servers page: the servers this laptop talks to (added, and each one a session is on), how each link is, the
-// laptops connected to it, Claude's sign-in there, the phone's tunnel; then this laptop's name, its checkouts, its log.
+// laptops connected to it, Claude's sign-in there, its Telegram bot and the Mini App's tunnel, the phone's switch; then
+// this laptop's name, its checkouts, its log.
+import { telegramCard, tunnelCard } from '../lib/bot.js';
 import { ago, el } from '../lib/dom.js';
 
 const via = (server) => `/api/servers/${encodeURIComponent(server)}`;
@@ -67,7 +69,31 @@ function claudeBox(app, s, status) {
   return box;
 }
 
-function serverCard(app, s, status) {
+/** The server's bot and tunnel, as on its own page, through the link; folded, and kept open across a redraw. */
+function botBox(app, s, bot) {
+  if (bot === null) return null;
+  app.unfolded ??= new Set();
+  const ctx = {
+    call: (method, route, body) => app.call(method, `${via(s.name)}/${route}`, body),
+    can: () => true,
+    redraw: () => void app.reload(),
+    link: (url) => el('a', { href: url, rel: 'noopener noreferrer', onclick: (e) => (e.preventDefault(), app.openUrl(url)) }, url),
+    phone: false,
+  };
+  const said = bot.telegram === null ? 'not read' : !bot.telegram.bot.set ? 'no bot' : bot.telegram.paired ? `paired with ${bot.telegram.paired.name}` : 'not paired';
+  const tunnel = bot.tunnel === null ? '' : ` · tunnel ${bot.tunnel.settings.tunnel ?? 'off'}`;
+  const box = el(
+    'details',
+    { class: 'bot', 'data-bot': s.name, open: app.unfolded.has(s.name) },
+    el('summary', {}, `Telegram: ${said}${tunnel}`),
+    bot.telegram === null ? null : telegramCard(ctx, bot.telegram),
+    bot.tunnel === null ? null : tunnelCard(ctx, bot.tunnel),
+  );
+  box.addEventListener('toggle', () => (box.open ? app.unfolded.add(s.name) : app.unfolded.delete(s.name)));
+  return box;
+}
+
+function serverCard(app, s, status, bot) {
   const link = el('p', { class: s.state === 'ready' ? 'ok' : s.state === 'connecting' ? 'muted' : 'warn' }, LINK[s.state] ?? s.state, s.version ? el('span', { class: 'muted small' }, ` · cchand ${s.version}`) : null, s.started ? el('span', { class: 'muted small' }, ' · cchand serve was started there') : null);
   const why = s.error ? el('p', { class: 'muted small' }, s.error, s.retryAt ? ` · tried again ${new Date(s.retryAt).toLocaleTimeString()}` : '') : null;
   const laptops = status?.laptops?.length ? el('p', { class: 'small' }, 'Laptops: ', status.laptops.flatMap((l, i) => [i > 0 ? ', ' : '', el('span', { class: l.connected ? 'ok' : 'muted' }, `${l.name}${l.id === app.data.me.id ? ' (this one)' : ''}${l.connected ? '' : ' (not connected)'}`)])) : null;
@@ -86,7 +112,7 @@ function serverCard(app, s, status) {
         'Remove',
       )
     : el('span', { class: 'muted small' }, 'listed for a session of this laptop on it');
-  return el('div', { class: 'panel', 'data-server': s.name }, el('h2', {}, s.name, s.ssh !== s.name ? el('span', { class: 'muted small' }, ` · ssh ${s.ssh}`) : null), link, why, laptops, claudeBox(app, s, status), phoneLine(app, s), el('div', { class: 'row end' }, remove));
+  return el('div', { class: 'panel', 'data-server': s.name }, el('h2', {}, s.name, s.ssh !== s.name ? el('span', { class: 'muted small' }, ` · ssh ${s.ssh}`) : null), link, why, laptops, claudeBox(app, s, status), botBox(app, s, bot), phoneLine(app, s), el('div', { class: 'row end' }, remove));
 }
 
 function addForm(app) {
@@ -142,16 +168,28 @@ function checkoutRow(app, c) {
   return el('tr', {}, el('td', { class: 'mono small' }, c.remote), el('td', {}, dir, error), el('td', { class: 'actions' }, el('button', { type: 'button', class: 'ghost small', onclick: save }, 'Change'), el('button', { type: 'button', class: 'ghost small', onclick: async () => (await app.call('POST', '/api/checkouts/forget', { remote: c.remote }), await app.reload()) }, 'Forget')));
 }
 
-/** Loads what the page shows beyond the session list: each reachable server's status, the checkouts, the log. */
+/** A reachable server's answer to a GET through its link, or null. */
+async function read(app, s, route) {
+  const r = await app.call('GET', `${via(s.name)}/${route}`);
+  return r.json?.ok === true ? r.json : null;
+}
+
+/** Loads what the page shows beyond the session list: each reachable server's status, bot and tunnel; the checkouts, the log. */
 export async function loadServers(app) {
-  const statuses = await Promise.all(app.servers.map(async (s) => (s.state === 'ready' ? ((await app.call('GET', `${via(s.name)}/status`)).json ?? null) : null)));
+  const each = await Promise.all(
+    app.servers.map(async (s) => {
+      if (s.state !== 'ready') return { status: null, bot: null };
+      const [status, telegram, tunnel] = await Promise.all([read(app, s, 'status'), read(app, s, 'telegram'), read(app, s, 'tunnel')]);
+      return { status, bot: telegram === null && tunnel === null ? null : { telegram, tunnel } };
+    }),
+  );
   const [checkouts, log] = await Promise.all([app.call('GET', '/api/checkouts'), app.call('GET', '/api/client-log')]);
-  return { statuses: statuses.map((s) => (s?.ok ? s : null)), checkouts: checkouts.json.checkouts ?? [], log: log.json.entries ?? [] };
+  return { statuses: each.map((e) => e.status), bots: each.map((e) => e.bot), checkouts: checkouts.json.checkouts ?? [], log: log.json.entries ?? [] };
 }
 
 export function serversPage(app, extra) {
   const out = [el('h1', {}, 'Servers')];
-  out.push(...app.servers.map((s, i) => serverCard(app, s, extra.statuses[i] ?? null)));
+  out.push(...app.servers.map((s, i) => serverCard(app, s, extra.statuses[i] ?? null, extra.bots?.[i] ?? null)));
   if (app.servers.length === 0) out.push(el('p', { class: 'muted' }, 'No server yet. Add one by its ssh host: cchand must be installed there (see its guide).'));
   for (const m of app.suggested) {
     out.push(el('div', { class: 'panel suggested', 'data-suggested': m.name }, el('span', { class: 'muted' }, `${m.name} · ssh ${m.ssh} · from Claudestrator`), el('button', { type: 'button', class: 'ghost small', onclick: async () => (await app.call('POST', '/api/servers/add', { name: m.name, ssh: m.ssh }), await app.reload()) }, 'Add')));

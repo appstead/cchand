@@ -246,6 +246,74 @@ test('a session on a server: its transcript and pane, a reply typed into it, and
   }
 });
 
+test('servers: the bot and the tunnel of each reachable server, folded, through its link; links open through Claudestrator', async () => {
+  const tunnel = { ok: true, settings: { tunnel: 'cloudflared', server: { host: '', url: '', port: 8788 } }, state: { url: 'https://a.trycloudflare.com', problem: null } };
+  const s = await shown(
+    {
+      'GET /api/servers/oracle/status': () => ({ ok: true, claude: { claude: '2.1', ready: true, login: { state: 'signed-in' } }, laptops: [] }),
+      'GET /api/servers/oracle/telegram': () => ({ ok: true, bot: { set: true, running: true, botId: '123', username: 'cchand_bot', problem: null }, paired: null }),
+      'GET /api/servers/oracle/tunnel': () => tunnel,
+      'POST /api/servers/oracle/telegram/pair': () => ({ ok: true, code: 'K7Q2-PX9M', link: 'https://t.me/cchand_bot?start=K7Q2-PX9M' }),
+      'POST /api/servers/oracle/telegram/token': () => ({ ok: true }),
+      'POST /api/servers/oracle/tunnel': () => ({ ok: true }),
+      'GET /api/checkouts': () => ({ ok: true, checkouts: [] }),
+      'GET /api/client-log': () => ({ ok: true, entries: [] }),
+    },
+    { page: 'servers' },
+  );
+  try {
+    assert.ok(!s.asked.some((a) => a.key.startsWith('GET /api/servers/gone/')), 'a server not reachable is not asked');
+    assert.equal(s.root.querySelector('[data-bot="gone"]'), null);
+    // The hash set as the page opens draws it once more: what is clicked is what is drawn after.
+    await new Promise((r) => setTimeout(r, 50));
+    const box = s.root.querySelector<HTMLDetailsElement>('details[data-bot="oracle"]')!;
+    assert.equal(box.open, false);
+    assert.equal(text(box.querySelector('summary')), 'Telegram: not paired · tunnel cloudflared');
+    box.open = true;
+    box.dispatchEvent(new Event('toggle'));
+    buttonIn(box, 'Pair your Telegram')!.click();
+    const link = await until(() => box.querySelector<HTMLAnchorElement>('a[href^="https://t.me/"]'), 'the link');
+    link.click();
+    assert.deepEqual(s.opened, ['https://t.me/cchand_bot?start=K7Q2-PX9M']);
+    assert.equal(location.href.includes('t.me'), false, 'the page itself does not go there');
+    const reads = () => s.asked.filter((a) => a.key === 'GET /api/servers/oracle/telegram').length;
+    const before = reads();
+    const token = box.querySelector<HTMLInputElement>('input[type="password"]')!;
+    token.value = '123:abc';
+    token.form!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await until(() => s.asked.some((a) => a.key === 'POST /api/servers/oracle/telegram/token'), 'the token');
+    assert.deepEqual(s.asked.find((a) => a.key === 'POST /api/servers/oracle/telegram/token')?.body, { token: '123:abc' });
+    await until(() => reads() > before, 'the page read again');
+    const again = await until(() => (s.root.querySelector<HTMLDetailsElement>('details[data-bot="oracle"]') !== box ? s.root.querySelector<HTMLDetailsElement>('details[data-bot="oracle"]') : null), 'the box again');
+    assert.equal(again.open, true, 'still unfolded after the redraw');
+    const tunnelForm = again.querySelector<HTMLFormElement>('[data-card="tunnel"] form')!;
+    tunnelForm.querySelector('select')!.value = '';
+    tunnelForm.dispatchEvent(new Event('submit', { cancelable: true }));
+    await until(() => s.asked.some((a) => a.key === 'POST /api/servers/oracle/tunnel'), 'the tunnel');
+    assert.deepEqual(s.asked.find((a) => a.key === 'POST /api/servers/oracle/tunnel')?.body, { tunnel: null, server: { host: '', url: '', port: 8788 } });
+  } finally {
+    s.stop();
+  }
+});
+
+test('servers: a server whose cchand answers neither bot nor tunnel shows no box for them', async () => {
+  const s = await shown(
+    {
+      'GET /api/servers/oracle/status': () => ({ ok: true, claude: { claude: '2.1', ready: true, login: { state: 'signed-in' } }, laptops: [] }),
+      'GET /api/checkouts': () => ({ ok: true, checkouts: [] }),
+      'GET /api/client-log': () => ({ ok: true, entries: [] }),
+    },
+    { page: 'servers' },
+  );
+  try {
+    assert.ok(s.asked.some((a) => a.key === 'GET /api/servers/oracle/telegram'));
+    assert.equal(s.root.querySelector('details.bot'), null);
+    assert.match(text(s.root.querySelector('[data-server="oracle"]')), /Claude: signed in/);
+  } finally {
+    s.stop();
+  }
+});
+
 test('servers: link state, the phone switch (and who holds it), a hint from Claudestrator to add, the rename', async () => {
   const s = await shown(
     {

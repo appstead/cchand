@@ -197,3 +197,7 @@ p.ok, span.ok { color: var(--ok); }
 .panel.suggested { display: flex; align-items: center; justify-content: space-between; padding: 12px 18px; border-style: dashed; }
 form.reply input { width: auto; flex: 1; }
 .alerts .banner { margin: 0 0 8px; }
+details.bot { margin: 10px 0; }
+details.bot > summary { cursor: pointer; color: var(--muted); }
+details.bot > .panel { background: var(--bg); padding: 14px 16px; margin: 10px 0; }
+details.bot > .panel h2 { margin-top: 0; font-size: 15px; }
