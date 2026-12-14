@@ -38,6 +38,7 @@ import { findOnPath } from './tunnel.js';
 import { readServeSettings, type NoticeKind } from './serve-settings.js';
 import { claudeRunnerFor, webRoutes } from './web-api.js';
 import { createPairing, PAIRING_TTL_MS } from './web-auth.js';
+import { Jobs } from './web-jobs.js';
 import { botStatus, clearBotToken, setBotToken } from './telegram-token.js';
 
 export interface Io {
@@ -481,12 +482,15 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
 async function embed(io: Io): Promise<number> {
   // ssh cannot forward a Unix socket on Windows, and cchand talks to its servers through them.
   if (process.platform === 'win32') return (io.err('cchand needs macOS or Linux\n'), 1);
-  const { stateDir } = laptopPaths(io);
+  const paths = laptopPaths(io);
+  const { stateDir } = paths;
   const laptop = await ensureLaptop({ stateDir, hostname: os.hostname() });
   const log = (line: string): void => io.err(`${line}\n`);
   const links = new Links((host) => new HostLink({ host, stateDir, log }));
   links.sync(await knownServers({ stateDir }));
-  const server = await serveEmbed({ routes: embedRoutes({ stateDir, laptop, version: await cchandVersion(), links }), fallback: proxyToServers({ links }), log });
+  const jobs = new Jobs({ nowMs: Date.now, log });
+  const routes = embedRoutes({ ...paths, home: io.home, laptop, version: await cchandVersion(), links, jobs, cli: io.cli, remoteOf: sshRemote, nowMs: Date.now });
+  const server = await serveEmbed({ routes, fallback: proxyToServers({ links }), log });
   // Listened for before the line goes out: the editor may stop it as soon as it reads it.
   const stopped = new Promise<void>((resolve) => {
     process.stdin.once('end', resolve);

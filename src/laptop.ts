@@ -4,11 +4,11 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { exportCode, importCode, suggestBase } from './code.js';
+import { checkCode, exportCode, importCode, suggestBase } from './code.js';
 import type { ExecResult } from './exec.js';
 import { Git } from './git.js';
 import { remoteOf } from './git-remote.js';
-import { markMoved, readHandoff, recordHandoff } from './handoff.js';
+import { markMoved, readHandoff, recordHandoff, type Handoff } from './handoff.js';
 import { parseLaptopId, parseLaptopName, type Laptop } from './laptop-id.js';
 import { sha256File } from './hash.js';
 import { cchandCommand, cchandHooks, isCchandGroup } from './hook.js';
@@ -142,16 +142,61 @@ export interface PushArgs extends LaptopArgs {
   onStep?: Step;
 }
 
+/** Why a session sent from here before may not go now: it is away, or went on elsewhere and only a copy may go. */
+function handoffBlock({ handoff, fork }: { handoff: Handoff | null; fork: boolean }): Failure | null {
+  if (handoff === null || (handoff.moved !== undefined && fork)) return null;
+  if (handoff.moved !== undefined) return { ok: false, reason: 'moved', message: `session ${handoff.id} went on on ${handoff.moved.to}: send a copy of this one under a new id with --fork` };
+  return { ok: false, reason: 'handed_off', message: `session ${handoff.id} is already on ${handoff.host}: bring it back first` };
+}
+
+/** One check before a send, as a page lists them: passed, failed, or (null) only told. */
+export interface SendCheckItem {
+  key: string;
+  ok: boolean | null;
+  label: string;
+  detail?: string;
+  /** Credentials found: by file, line and kind; never the value. */
+  findings?: { file: string; line?: number; what: string }[];
+}
+
+export type SendCheck = { ok: true; id: SessionId; cwd: string | null; checks: SendCheckItem[]; blocked: boolean } | Failure;
+
+const shownFindings = (findings: readonly SecretFinding[]): NonNullable<SendCheckItem['findings']> => findings.map(({ file, line, what }) => (line === undefined ? { file, what } : { file, line, what }));
+
+/**
+ * What a push of this session would meet on this laptop, every check told and nothing sent or saved: whether Claude
+ * writes it, whether it is here to send, its repository, unsaved work, and credentials in that work or the settings.
+ */
+export async function checkSend({ claudeDir, stateDir, home, id, nowMs, fork }: { claudeDir: string; stateDir: string; home: string; id: SessionId; nowMs: number; fork: boolean }): Promise<SendCheck> {
+  const session = await findSession({ claudeDir, id });
+  if (session === null) return { ok: false, reason: 'no_session', message: `no session ${id} on this machine` };
+  const checks: SendCheckItem[] = [];
+  const active = isActive({ session, nowMs });
+  checks.push({ key: 'active', ok: !active, label: active ? 'Claude is writing it' : 'Claude is not writing it', ...(active && { detail: 'Wait until it stops, or close claude.' }) });
+  const away = handoffBlock({ handoff: await readHandoff({ stateDir, id }), fork });
+  checks.push({ key: 'here', ok: away === null, label: away === null ? (fork ? 'A copy goes, under a new id' : 'It is on this laptop') : away.message });
+  const code = session.cwd === null ? null : await checkCode({ cwd: session.cwd });
+  if (code === null) checks.push({ key: 'repo', ok: false, label: 'The transcript does not say where it ran' });
+  else if (!code.ok) checks.push({ key: 'repo', ok: false, label: code.reason === 'not_repo' ? `${session.cwd ?? ''} is not in a git repository` : code.reason === 'no_commits' ? 'The repository has no commit yet' : 'The checkout is on no branch (detached HEAD)' });
+  else {
+    checks.push({ key: 'repo', ok: true, label: `In git, on ${code.branch}` });
+    checks.push({ key: 'unsaved', ok: null, label: code.unsaved ? 'Unsaved work goes as a WIP commit' : 'Nothing unsaved', ...(code.unsaved && { detail: 'Your branch, index and files are not touched.' }) });
+    checks.push({ key: 'code_secrets', ok: code.findings.length === 0, label: code.findings.length === 0 ? 'No credential in the unsaved work' : 'Credentials in the unsaved work', ...(code.findings.length > 0 && { findings: shownFindings(code.findings) }) });
+  }
+  const settings = await collectSettings({ claudeDir, home });
+  if (settings.ok) checks.push({ key: 'settings', ok: true, label: 'Settings by the allowlist', ...(settings.skipped.length > 0 && { detail: `${settings.skipped.length} left behind` }) });
+  else if (settings.reason === 'secrets') checks.push({ key: 'settings', ok: false, label: 'Credentials in the settings', findings: shownFindings(settings.findings) });
+  else checks.push({ key: 'settings', ok: false, label: settings.message });
+  return { ok: true, id, cwd: session.cwd, checks, blocked: checks.some((c) => c.ok === false) };
+}
+
 export async function pushSession({ claudeDir, stateDir, home, remote, cli, nowMs, id, cwd, laptop, forLaptop, fork, onStep = noStep }: PushArgs): Promise<PushResult> {
   onStep('check');
   const session = await pick({ claudeDir, id, cwd });
   if (session === null) return { ok: false, reason: 'no_session', message: id === null ? `no session of ${cwd}` : `no session ${id} on this machine` };
   if (isActive({ session, nowMs })) return { ok: false, reason: 'active', message: `session ${session.id} is being written: close claude first` };
-  const handoff = await readHandoff({ stateDir, id: session.id });
-  if (handoff?.moved !== undefined && !fork) {
-    return { ok: false, reason: 'moved', message: `session ${session.id} went on on ${handoff.moved.to}: send a copy of this one under a new id with --fork` };
-  }
-  if (handoff !== null && handoff.moved === undefined) return { ok: false, reason: 'handed_off', message: `session ${session.id} is already on a server: bring it back first` };
+  const away = handoffBlock({ handoff: await readHandoff({ stateDir, id: session.id }), fork });
+  if (away !== null) return away;
   if (session.cwd === null) return { ok: false, reason: 'no_cwd', message: `the transcript of ${session.id} does not say where it ran` };
   if (forLaptop?.id === laptop.id) return { ok: false, reason: 'self', message: `${laptop.name} is this laptop` };
   const sent = fork ? freshId() : session.id;

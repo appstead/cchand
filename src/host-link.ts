@@ -263,8 +263,19 @@ function request({ socket, token, method, path: p, body }: { socket: string; tok
   });
 }
 
+/** What the page's calls need of a link to a server. */
+export interface ServerLink {
+  state(): LinkState;
+  call(req: { method: string; route: string; query: URLSearchParams; body: unknown }): Promise<LinkReply>;
+}
+
+export interface ServerLinks {
+  sync(servers: readonly { name: string; ssh: string }[]): void;
+  get(name: string): ServerLink | undefined;
+}
+
 /** One link for each server the page knows, by its name; one taken out of the list is closed. */
-export class Links {
+export class Links implements ServerLinks {
   readonly #links = new Map<string, { ssh: string; link: HostLink }>();
   readonly #make: (ssh: string) => HostLink;
 
