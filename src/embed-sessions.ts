@@ -34,6 +34,18 @@ export async function localRows({ claudeDir, stateDir, nowMs }: { claudeDir: str
   });
 }
 
+/** A server's `GET /api/moved`, narrowed: which sessions another laptop took, and when. */
+export function parseMovedList(body: unknown): { id: SessionId; to: Laptop; at: string }[] {
+  if (!isRecord(body) || body['ok'] !== true || !Array.isArray(body['moved'])) return [];
+  return body['moved'].slice(0, MAX_ROWS).flatMap((v) => {
+    if (!isRecord(v)) return [];
+    const id = parseSessionId(v['id']);
+    const to = laptopOf(v['to']);
+    const at = text(v['at'], 40);
+    return id === null || to === null || at === null || !Number.isFinite(Date.parse(at)) ? [] : [{ id, to, at }];
+  });
+}
+
 /** A row of a server's list, as far as the plugin reads it. */
 export interface RemoteRow {
   id: SessionId;

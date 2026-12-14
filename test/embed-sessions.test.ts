@@ -7,7 +7,7 @@ import * as path from 'node:path';
 import { embedRoutes, proxyToServers, type EmbedContext } from '../src/embed-api.js';
 import { localRows, mergeServers, parseServerList, type RemoteRow, type ServerView } from '../src/embed-sessions.js';
 import type { EmbedReply } from '../src/embed.js';
-import { recordHandoff } from '../src/handoff.js';
+import { readHandoff, recordHandoff } from '../src/handoff.js';
 import type { LinkReply, LinkState, ServerLink, ServerLinks } from '../src/host-link.js';
 import { parseLaptopId, type Laptop } from '../src/laptop-id.js';
 import { helloLaptop } from '../src/laptops.js';
@@ -295,6 +295,33 @@ test('Send to another laptop, then Take there: without a checkout it asks for on
   assert.deepEqual([taken.result?.['checkout'], taken.result?.['branch']], [checkout, `handoff/${id}`]);
 
   assert.deepEqual((await localRows({ claudeDir: a.claudeDir, stateDir: a.stateDir, nowMs: NOW })).find((r) => r.id === id)?.state, 'waiting', 'A learns it moved when it asks for it back');
+});
+
+test('the list asks each server which sessions this laptop sent it another laptop took: they show moved, and a send of them is refused', async () => {
+  const a = laptopWithSession({ id, oldMs: OLD });
+  fs.mkdirSync(a.stateDir, { recursive: true });
+  fs.writeFileSync(serversFile(a.stateDir), JSON.stringify([{ name: 'oracle', ssh: 'me@oracle' }]));
+  const cwd = path.join(a.repo, 'pkg');
+  await recordHandoff({ stateDir: a.stateDir, handoff: { id, host: 'me@oracle', sha256: 'a'.repeat(64), at: AT, cwd } });
+  const asked: string[] = [];
+  const link: ServerLink = {
+    state: () => READY,
+    call: async ({ route, query }) => {
+      asked.push(`${route}?${query.toString()}`);
+      if (route === 'moved') return { status: 200, body: { ok: true, moved: [{ id, to: LINUX, at: AT }, { id: sid('f0000000-0000-4000-8000-000000000001'), to: LINUX, at: AT }] } };
+      return { status: 200, body: { ok: true, laptops: [], sessions: [] } };
+    },
+  };
+  const routes = embedRoutes(context({ laptop: MAC, ...a, links: linksOf({ oracle: link }), remoteOf: () => assert.fail() }));
+  const list = (await ask(routes, 'GET /api/sessions')).body as { laptop: { id: string; state: string; movedTo?: string }[] };
+  assert.deepEqual(list.laptop.map((r) => [r.id, r.state, r.movedTo]), [[id, 'moved', 'thinkpad']]);
+  assert.ok(asked.includes(`moved?ids=${id}`), JSON.stringify(asked));
+  assert.deepEqual((await readHandoff({ stateDir: a.stateDir, id }))?.moved, { to: 'thinkpad', at: AT });
+  const check = await checkSend({ claudeDir: a.claudeDir, stateDir: a.stateDir, home: a.home, id, nowMs: NOW, fork: false });
+  assert.ok(check.ok && check.checks.some((c) => c.key === 'here' && c.ok === false));
+  asked.length = 0;
+  await ask(routes, 'GET /api/sessions');
+  assert.ok(!asked.some((q) => q.startsWith('moved')), 'once known, not asked again');
 });
 
 test("another laptop's session: Send and Bring back go to the server through its link, with what the page sent", async () => {

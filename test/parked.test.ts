@@ -245,3 +245,17 @@ test('POST /api/park and /api/unpark: Move to laptop and Run here again, from th
   assert.equal(await readParked({ home: s.home, id }), null);
   assert.deepEqual((await call('POST /api/unpark', { id })).body, { ok: false, reason: 'not_parked', message: `session ${id} does not wait here for a laptop` });
 });
+
+test('GET /api/moved: which of the sessions asked about another laptop took; ids out of form are skipped', async () => {
+  const home = serverHome();
+  const paths = serverPaths(home);
+  fs.mkdirSync(paths.moves, { recursive: true });
+  const at = new Date(NOW).toISOString();
+  fs.writeFileSync(paths.movedOf(id), JSON.stringify({ from: MAC, to: LINUX, at }));
+  const routes = webRoutes({ home, runner: { run: async () => ({ code: 1, stdout: '', stderr: '' }) }, claudeRunner: { run: async () => ({ code: 1, stdout: '', stderr: '' }) }, cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined });
+  const route = routes['GET /api/moved'];
+  assert.ok(route);
+  const device: Device = { id: 'd', name: 'owner', pairedAt: at, sha256: 'x' };
+  const r = await route({ method: 'GET', path: '/api/moved', query: new URLSearchParams({ ids: `${id},b674947e-59dc-49d6-9e65-d665e9ae4822,../x` }), body: null, device, via: 'owner' });
+  assert.deepEqual(r.body, { ok: true, moved: [{ id, to: LINUX, at }] });
+});

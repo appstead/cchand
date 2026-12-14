@@ -56,6 +56,7 @@ export const LINK_ROUTES: ReadonlySet<string> = new Set([
   'GET /api/changes',
   'GET /api/job',
   'GET /api/jobs',
+  'GET /api/moved',
   'POST /api/reply',
   'POST /api/stop',
   'POST /api/send',

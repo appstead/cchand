@@ -7,6 +7,7 @@ import { laptopList } from './laptop-link.js';
 import { knownLaptops, readOrigins } from './laptops.js';
 import { parkRunning, unpark } from './parked.js';
 import { checkReadiness, type Readiness } from './readiness.js';
+import { readMoved } from './parked-records.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 import { paneTail, stopTmux, typeReply } from './tmux.js';
 import { findSession } from './sessions.js';
@@ -45,6 +46,9 @@ const READINESS_TTL_MS = 30_000;
 export const claudeRunnerFor = (home: string): Runner => ({
   run: (command, args) => exec(command, args, { env: { ...process.env, CLAUDE_CONFIG_DIR: serverPaths(home).claude }, timeoutMs: 30_000 }),
 });
+
+/** The most sessions one `GET /api/moved` asks about. */
+const MAX_MOVED_ASKED = 200;
 
 export function webRoutes(ctx: WebContext): Routes {
   let readiness: { at: number; value: Readiness } | null = null;
@@ -206,5 +210,12 @@ export function webRoutes(ctx: WebContext): Routes {
     },
 
     'GET /api/jobs': async () => ({ status: 200, body: { ok: true, jobs: jobs.list() } }),
+
+    /** Which of these sessions another laptop took, and when: a laptop asks of the ones it sent here. */
+    'GET /api/moved': async ({ query }) => {
+      const ids = (query.get('ids') ?? '').split(',').slice(0, MAX_MOVED_ASKED).flatMap((v) => parseSessionId(v) ?? []);
+      const moved = await Promise.all(ids.map(async (id) => ({ id, moved: await readMoved({ home: ctx.home, id }) })));
+      return { status: 200, body: { ok: true, moved: moved.flatMap(({ id, moved: m }) => (m === null ? [] : [{ id, to: m.to, at: m.at }])) } };
+    },
   };
 }

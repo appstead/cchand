@@ -2,8 +2,8 @@
 // link (`/api/servers/<name>/<call>`). Send, Bring back and Take of this laptop's sessions run here, as `push`, `pull`
 // and `take` do, in jobs the page follows; those of other laptops go through a server, as from the phone.
 import type { EmbedFallback, EmbedReply, EmbedRoutes } from './embed.js';
-import { localRows, mergeServers, parseServerList, type ServerView } from './embed-sessions.js';
-import { readHandoff } from './handoff.js';
+import { localRows, mergeServers, parseMovedList, parseServerList, type ServerView } from './embed-sessions.js';
+import { allHandoffs, markMoved, readHandoff } from './handoff.js';
 import type { ServerLinks } from './host-link.js';
 import { readClientLog } from './connect.js';
 import { MAX_NAME, parseLaptopId, parseLaptopName, type Laptop } from './laptop-id.js';
@@ -72,6 +72,23 @@ export function embedRoutes(ctx: EmbedContext): EmbedRoutes {
       list: list ?? cached?.list ?? null,
       ...(cached !== undefined && { cachedAt: new Date(cached.at).toISOString() }),
     };
+  }
+
+  /**
+   * Asks each server reachable which of the sessions this laptop sent it another laptop took, and records it as a
+   * bring-back that met it would: the list says "moved to", and a send of it is refused, before anyone tries.
+   */
+  async function learnMoves({ all, me }: { all: readonly Server[]; me: Laptop }): Promise<void> {
+    const away = (await allHandoffs({ stateDir })).filter((h) => h.moved === undefined);
+    await Promise.all(
+      all.map(async (s) => {
+        const ids = away.filter((h) => h.host === s.ssh).map((h) => h.id);
+        const link = links.get(s.name);
+        if (ids.length === 0 || link === undefined || link.state().state !== 'ready') return;
+        const r = await link.call({ method: 'GET', route: 'moved', query: new URLSearchParams({ ids: ids.join(',') }), body: null });
+        for (const m of parseMovedList(r.body)) if (ids.includes(m.id) && m.to.id !== me.id) await markMoved({ stateDir, id: m.id, to: m.to.name, at: m.at });
+      }),
+    );
   }
 
   /** Whether the server can take a session now: reachable, and for one that runs there, Claude signed in. */
@@ -169,8 +186,11 @@ export function embedRoutes(ctx: EmbedContext): EmbedRoutes {
     },
 
     'GET /api/sessions': async () => {
-      const [local, views] = await Promise.all([localRows({ claudeDir: ctx.claudeDir, stateDir, nowMs: ctx.nowMs() }), servers().then((all) => Promise.all(all.map(viewOf)))]);
       const me = ctx.me();
+      const all = await servers();
+      const views = await Promise.all(all.map(viewOf));
+      await learnMoves({ all, me });
+      const local = await localRows({ claudeDir: ctx.claudeDir, stateDir, nowMs: ctx.nowMs() });
       return { status: 200, body: { ok: true, me, laptop: local, ...mergeServers({ me, servers: views }) } };
     },
 
