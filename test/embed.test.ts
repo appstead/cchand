@@ -47,7 +47,7 @@ test('serve --embed: one JSON line of port and token, a page and API for that to
     assert.match(page.text, /src="\/embed.js"/);
     assert.match(String(page.headers['content-security-policy']), /script-src 'self'/);
     assert.equal(page.headers['cross-origin-resource-policy'], 'same-origin');
-    for (const p of ['/embed.js', '/style.css', '/lib/dom.js', '/lib/bot.js', '/console/app.js', '/console/servers.js']) assert.equal((await get({ port, path: p })).status, 200, p);
+    for (const p of ['/embed.js', '/style.css', '/lib/dom.js', '/lib/bot.js', '/console/app.js', '/console/servers.js', '/console/tasks.js']) assert.equal((await get({ port, path: p })).status, 200, p);
     for (const p of ['/console/', '/console/../app.js', '/ui/embed.js', '/app.js']) assert.equal((await get({ port, path: p })).status, 404, p);
     for (const p of ['/app.js', '/embed.html', '/../package.json']) assert.equal((await get({ port, path: p })).status, 404, p);
 

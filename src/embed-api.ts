@@ -11,7 +11,8 @@ import type { PhoneTunnels } from './phone-links.js';
 import { checkSend, laptopNamed, pullSession, pushSession, serverLaptops, PULL_STEPS, PUSH_STEPS, type Failure, type SendCheckItem } from './laptop.js';
 import type { Remote } from './remote.js';
 import { chooseCheckout, forgetCheckout, listCheckouts } from './checkouts.js';
-import { addServer, claudestratorMachines, knownServers, readServers, removeServer, setReachableForPhone, type Server } from './servers.js';
+import { serverTasks } from './claudestrator-tasks.js';
+import { addServer, claudestratorMachines, claudestratorTaskMachines, knownServers, readServers, removeServer, setReachableForPhone, type Server } from './servers.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 import { MAX_TRASHED, restoreSessions, trashSessions } from './session-trash.js';
 import { takeSession, TAKE_STEPS } from './take.js';
@@ -56,6 +57,7 @@ export function embedRoutes(ctx: EmbedContext): EmbedRoutes {
   const { stateDir, links, jobs, phone } = ctx;
   /** Each server's list as last read, shown while it cannot be reached. */
   const lastListed = new Map<string, { list: NonNullable<ServerView['list']>; at: number }>();
+  const tasksOf = serverTasks({ remoteOf: ctx.remoteOf, nowMs: ctx.nowMs });
 
   const servers = async (): Promise<Server[]> => {
     const all = await knownServers({ stateDir });
@@ -175,6 +177,12 @@ export function embedRoutes(ctx: EmbedContext): EmbedRoutes {
       const all = await servers();
       await phone.sync(all.filter((s) => s.reachableForPhone));
       return { status: 200, body: { ok: true, stillListed: all.some((s) => s.name === name) } };
+    },
+
+    /** Claudestrator's tasks on each server that is one of its machines, as `claudestrator tasks` says there. */
+    'GET /api/tasks': async () => {
+      const [all, machines] = await Promise.all([servers(), claudestratorTaskMachines({ home: ctx.home })]);
+      return { status: 200, body: { ok: true, servers: await tasksOf({ servers: all, machines }) } };
     },
 
     'GET /api/checkouts': async () => ({ status: 200, body: { ok: true, checkouts: await listCheckouts({ stateDir }) } }),

@@ -64,10 +64,10 @@ export async function setReachableForPhone({ stateDir, server, on }: { stateDir:
 }
 
 /**
- * The machines Claudestrator knows (`~/.claudestrator/machines.yaml`), by `name` and `ssh`, offered to be added. Only
- * its simple form is read, an entry a line (`- { name: a, ssh: b }`) or a key a line; anything else is no hint.
+ * The entries of Claudestrator's `~/.claudestrator/machines.yaml`, each by the keys asked for. Only its simple form is
+ * read, an entry a line (`- { name: a, ssh: b }`) or a key a line; anything else is no hint.
  */
-export async function claudestratorMachines({ home }: { home: string }): Promise<{ name: string; ssh: string }[]> {
+async function machineEntries({ home, keys }: { home: string; keys: readonly string[] }): Promise<Record<string, string>[]> {
   let text: string;
   try {
     text = await fs.promises.readFile(path.join(home, '.claudestrator', 'machines.yaml'), 'utf8');
@@ -83,11 +83,36 @@ export async function claudestratorMachines({ home }: { home: string }): Promise
     if (current === undefined) continue;
     const pairs = body.trim().replace(/^\{|\}$/g, '').split(',');
     for (const pair of pairs) {
-      const kv = /^\s*(name|ssh)\s*:\s*["']?([^"'#]*?)["']?\s*$/.exec(pair);
-      if (kv?.[1] !== undefined && kv[2] !== undefined) current[kv[1]] = kv[2];
+      const kv = /^\s*([a-z]+)\s*:\s*["']?([^"'#]*?)["']?\s*$/.exec(pair);
+      if (kv?.[1] !== undefined && kv[2] !== undefined && keys.includes(kv[1])) current[kv[1]] = kv[2];
     }
   }
+  return entries;
+}
+
+/** The machines Claudestrator knows, by `name` and `ssh`, offered to be added. */
+export async function claudestratorMachines({ home }: { home: string }): Promise<{ name: string; ssh: string }[]> {
+  const entries = await machineEntries({ home, keys: ['name', 'ssh'] });
   return entries.flatMap(({ name, ssh }) => (name !== undefined && ssh !== undefined && isHost(name) && isHost(ssh) ? [{ name, ssh }] : []));
+}
+
+/** A Claudestrator machine as its tasks are read there: its workspace and command line, paths in its home. */
+export interface TaskMachine {
+  name: string;
+  ssh: string;
+  workspace: string;
+  cli: string;
+}
+
+/** A path on the machine as `machines.yaml` writes it, absolute or under `~`; null for anything else. */
+const HOME_PATH = /^(?:~|~\/[^\0\n]{1,500}|\/[^\0\n]{1,500})$/;
+
+/** The machines Claudestrator knows whose tasks can be read: with a workspace and a command line. */
+export async function claudestratorTaskMachines({ home }: { home: string }): Promise<TaskMachine[]> {
+  const entries = await machineEntries({ home, keys: ['name', 'ssh', 'workspace', 'cli'] });
+  return entries.flatMap(({ name, ssh, workspace, cli }) =>
+    name !== undefined && ssh !== undefined && workspace !== undefined && cli !== undefined && isHost(name) && isHost(ssh) && HOME_PATH.test(workspace) && HOME_PATH.test(cli) ? [{ name, ssh, workspace, cli }] : [],
+  );
 }
 
 /** The servers added, then each host a session went to that is not one of them, by its ssh host. */

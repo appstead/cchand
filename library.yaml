@@ -1,4 +1,4 @@
-# cchand as a Claudestrator plugin: its two pages in the dashboard, served by `cchand serve --embed` on this laptop,
+# cchand as a Claudestrator plugin: its pages in the dashboard, served by `cchand serve --embed` on this laptop,
 # which reaches each server through ssh.
 plugin:
   name: cchand
@@ -9,3 +9,4 @@ plugin:
   pages:
     - { id: sessions, title: Sessions, icon: list }
     - { id: servers, title: Servers, icon: server }
+    - { id: tasks, title: Tasks, icon: checklist }

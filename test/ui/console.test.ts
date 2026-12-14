@@ -12,7 +12,7 @@ interface Console {
   startConsole(args: { root: HTMLElement; call: Call; page: string; openUrl: (url: string) => void; wait?: number; listEvery?: number; connectingEvery?: number }): { first: Promise<void>; stop: () => void };
 }
 interface Host {
-  takeToken(): { token: string; page: string; embedded: boolean };
+  takeToken(loc?: { search: string; pathname: string; hash: string }): { token: string; page: string; embedded: boolean };
   caller(token: string, fetchImpl: (path: string, init: RequestInit) => Promise<Response>): Call;
   themeOf(data: unknown): { scheme: string; vars: Record<string, string> } | null;
 }
@@ -94,6 +94,8 @@ test('the address keeps no token: it is in the session store, and every call sen
   assert.deepEqual([token, page, embedded], ['t0ken-abcdefghijklmnop', 'sessions', true]);
   assert.ok(!location.href.includes('t0ken'), location.href);
   assert.equal(sessionStorage.getItem('cchand-token'), token);
+  const pageOf = (search: string) => host.takeToken({ search, pathname: '/', hash: '' }).page;
+  assert.deepEqual(['?page=servers', '?page=tasks', '?page=other', ''].map(pageOf), ['servers', 'tasks', 'sessions', 'sessions'], 'the pages library.yaml lists');
   let sent: Headers | null = null;
   const call = host.caller(token, async (_path, init) => ((sent = new Headers(init.headers)), new Response('{"ok":true}')));
   await call('GET', '/api/me');
@@ -538,6 +540,45 @@ test('sessions: / goes to the search, but not while another field is typed in', 
     other.focus();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '/' }));
     assert.equal(document.activeElement, other);
+  } finally {
+    s.stop();
+  }
+});
+
+test("tasks: Claudestrator's tasks of each server, a returned one says for whom; the search and the filter narrow them; a server that is no machine, or not reachable, says so", async () => {
+  const task = (id: string, over: object = {}) => ({ id, title: `Task ${id}`, status: 'Plan approval', state: 'waiting', scenario: 'deliver', updatedAt: AT, offeredTo: null, ...over });
+  const tasks = {
+    ok: true,
+    servers: [
+      { server: 'oracle', machine: 'oracle', tasks: [task('CP-1487', { title: 'Bet amount buttons' }), task('T-2', { status: 'Stopped', state: 'stopped', offeredTo: 'mac' }), task('T-3', { status: 'Done', state: 'done' })] },
+      { server: 'gone', machine: 'droplet', tasks: [task('T-9')], error: 'ssh: Connection refused', at: AT },
+      { server: 'box', machine: null, tasks: null },
+    ],
+  };
+  const s = await shown({ 'GET /api/tasks': () => tasks }, { page: 'tasks' });
+  try {
+    assert.equal(text(s.root.querySelector('h1')), 'Tasks');
+    assert.deepEqual([...s.root.querySelectorAll('[data-server="oracle"] tr[data-task]')].map((r) => r.getAttribute('data-task')), ['CP-1487', 'T-2', 'T-3']);
+    assert.match(text(s.root.querySelector('tr[data-task="CP-1487"]')), /Bet amount buttons ?CP-1487 · deliver ?Plan approval ?5 min ago/);
+    assert.match(text(s.root.querySelector('tr[data-task="T-2"]')), /returned: waits for mac to take it/);
+    assert.match(text(s.root.querySelector('[data-server="gone"] h2')), /Server gone · Claudestrator's droplet · ssh: Connection refused · last read 5 min ago/);
+    assert.ok(s.root.querySelector('[data-server="gone"] tr[data-task="T-9"]'), 'the last list read stays');
+    assert.match(text(s.root.querySelector('[data-server="box"]')), /Not one of Claudestrator’s machines: add it to ~\/.claudestrator\/machines.yaml/);
+    assert.equal(s.asked.filter((a) => a.key === 'GET /api/sessions').length, 0, 'the sessions are not read for it');
+
+    const search = s.root.querySelector<HTMLInputElement>('[data-keep="search"]')!;
+    search.value = 'bet';
+    search.dispatchEvent(new Event('input'));
+    assert.deepEqual([...s.root.querySelectorAll('tr[data-task]')].map((r) => r.getAttribute('data-task')), ['CP-1487']);
+    assert.match(text(s.root.querySelector('[data-server="oracle"] h2')), /1 of 3/);
+    search.value = '';
+    search.dispatchEvent(new Event('input'));
+    const filter = s.root.querySelector<HTMLSelectElement>('[data-keep="filter"]')!;
+    assert.deepEqual([...filter.options].map((o) => o.textContent), ['All (4)', 'Not done (3)', 'Done (1)']);
+    filter.value = 'done';
+    filter.dispatchEvent(new Event('change'));
+    assert.deepEqual([...s.root.querySelectorAll('tr[data-task]')].map((r) => r.getAttribute('data-task')), ['T-3']);
+    assert.match(text(s.root.querySelector('[data-server="gone"]')), /No task there matches/);
   } finally {
     s.stop();
   }

@@ -1,10 +1,12 @@
-// The plugin's page: Sessions or Servers (Claudestrator says which), and a session on a server (`#/session/<s>/<id>`).
+// The plugin's page: Sessions, Servers or Tasks (Claudestrator says which), and a session on a server (`#/session/<s>/<id>`).
 // The list is read again every 5 s while the page is seen; a session's pane every 2 s while Claude asks, else 5 s;
-// Servers every 2 s while a link is connecting, unless a field of it is being typed in.
+// Servers every 2 s while a link is connecting, unless a field of it is being typed in; Tasks every 5 s (cchand reads
+// each server's again at most every 15 s).
 import { el } from '../lib/dom.js';
 import { loadServers, serversPage } from './servers.js';
 import { sessionPage } from './session.js';
 import { FIRST_SHOWN, sessionsPage } from './sessions.js';
+import { loadTasks, tasksPage } from './tasks.js';
 
 const LIST_EVERY = 5000;
 const CONNECTING_EVERY = 2000;
@@ -36,6 +38,7 @@ export function startConsole({ root, call, page, openUrl, win = window, wait = 1
     data: null,
     servers: [],
     suggested: [],
+    tasks: [],
     /** What the user set on the list, kept across its redraws: the search, the filter, the sessions picked. */
     ui: { query: '', filter: 'all', selected: new Set(), limit: FIRST_SHOWN },
     go: (hash) => {
@@ -45,7 +48,7 @@ export function startConsole({ root, call, page, openUrl, win = window, wait = 1
     notice: (node) => banner.append(node),
     reload: () => draw(),
     /** Draws the list again from what it has, as the search or a pick changes it. */
-    render: () => paint(sessionsPage(app)),
+    render: () => paint(page === 'tasks' ? tasksPage(app, app.tasks) : sessionsPage(app)),
   };
 
   /** Puts nodes in the page, the field being typed in kept as it was: focused, its caret where it stood. */
@@ -75,6 +78,16 @@ export function startConsole({ root, call, page, openUrl, win = window, wait = 1
   }
 
   async function draw() {
+    if (page === 'tasks') {
+      try {
+        app.tasks = await loadTasks(app);
+      } catch (e) {
+        main.replaceChildren(el('p', { class: 'error' }, e.message));
+        return later(listEvery, draw);
+      }
+      paint(tasksPage(app, app.tasks));
+      return later(listEvery, draw);
+    }
     try {
       await load();
     } catch (e) {

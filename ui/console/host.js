@@ -3,6 +3,9 @@
 
 const TOKEN_KEY = 'cchand-token';
 
+/** The pages Claudestrator opens it on, as `library.yaml` lists them. */
+const PAGES = ['sessions', 'servers', 'tasks'];
+
 /** The token from the address, kept for reloads and taken out of the address bar, history and screenshots. */
 export function takeToken(loc = location, store = sessionStorage, hist = history) {
   const params = new URLSearchParams(loc.search);
@@ -13,7 +16,7 @@ export function takeToken(loc = location, store = sessionStorage, hist = history
     params.delete('token');
     hist.replaceState(null, '', `${loc.pathname}${params.size > 0 ? `?${params}` : ''}${loc.hash}`);
   }
-  return { token, page: params.get('page') === 'servers' ? 'servers' : 'sessions', embedded: params.get('embed') === '1' };
+  return { token, page: PAGES.includes(params.get('page')) ? params.get('page') : 'sessions', embedded: params.get('embed') === '1' };
 }
 
 /** A call to this laptop's cchand: `{ status, json }`, a failure as `{ ok: false, message }`. */
