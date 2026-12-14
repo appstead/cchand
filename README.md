@@ -59,6 +59,11 @@ another through the server: **Move to laptop** (or **Send** to a laptop) leaves 
 the other laptop takes it into that laptop's own checkout of the repository, on the branch `handoff/<id>`. The laptop
 it left knows it moved on, and will not send it again over the newer copy.
 
+Laptops connected to one server act as the same user there, so they trust each other as far as that user's ssh key
+goes: cchand does not keep one laptop's sessions from another on the same server. The plugin on one laptop can send or
+bring back another laptop's session only as the phone can, through the server, while that laptop keeps itself
+reachable; every such request is in that laptop's own log.
+
 ## Development
 
 ```sh
