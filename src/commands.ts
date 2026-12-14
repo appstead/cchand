@@ -16,6 +16,8 @@ import { OWNER_API, prepareOwner, publishOwner, withdrawOwner } from './owner.js
 import { cchandVersion } from './version.js';
 import { ensureServe, serveLog, UI_SESSION } from './serve-ensure.js';
 import { cchandCommand } from './hook.js';
+import { serveEmbed } from './embed.js';
+import { embedRoutes } from './embed-api.js';
 import { shellQuote, sshRemote } from './remote.js';
 import { accept, release, releaseDone } from './server.js';
 import { projectHere, recordMove } from './moves.js';
@@ -384,8 +386,9 @@ const codeLine = (code: string): string => `Pairing code: ${code} (one browser, 
 
 /** Runs the web UI until Ctrl-C, and prints a pairing code for the first browser. */
 export async function serve(args: readonly string[], io: Io): Promise<number> {
-  const flags = parseFlags(args, { '--listen': 'value', '--port': 'value', '--ensure': 'flag', '--print': 'flag' });
+  const flags = parseFlags(args, { '--listen': 'value', '--port': 'value', '--ensure': 'flag', '--print': 'flag', '--embed': 'flag' });
   if (typeof flags === 'string') return (io.err(`${flags}\n`), 2);
+  if (flags.options.has('--embed')) return flags.options.size === 1 && flags.positional.length === 0 ? embed(io) : (io.err('--embed takes no other option\n'), 2);
   if (flags.options.has('--print') && !flags.options.has('--ensure')) return (io.err('--print goes with --ensure\n'), 2);
   const listen = flags.options.get('--listen') ?? '127.0.0.1';
   const portText = flags.options.get('--port') ?? String(DEFAULT_PORT);
@@ -464,6 +467,30 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
   bot.stop();
   await withdrawOwner({ stateDir });
   await servers.close();
+  return 0;
+}
+
+/**
+ * `cchand serve --embed`, on the laptop, for the Claudestrator plugin: prints `{"port","token"}` as one line and serves
+ * the plugin's page until its stdin closes (the editor went) or it is told to stop.
+ */
+async function embed(io: Io): Promise<number> {
+  // ssh cannot forward a Unix socket on Windows, and cchand talks to its servers through them.
+  if (process.platform === 'win32') return (io.err('cchand needs macOS or Linux\n'), 1);
+  const laptop = await ensureLaptop({ stateDir: laptopPaths(io).stateDir, hostname: os.hostname() });
+  const server = await serveEmbed({ routes: embedRoutes({ laptop, version: await cchandVersion() }), log: (line) => io.err(`${line}\n`) });
+  // Listened for before the line goes out: the editor may stop it as soon as it reads it.
+  const stopped = new Promise<void>((resolve) => {
+    process.stdin.once('end', resolve);
+    process.stdin.once('close', resolve);
+    process.stdin.resume();
+    process.once('SIGINT', resolve);
+    process.once('SIGTERM', resolve);
+  });
+  io.out(`${JSON.stringify({ port: server.port, token: server.token })}\n`);
+  await stopped;
+  process.stdin.destroy();
+  await server.close();
   return 0;
 }
 

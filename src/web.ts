@@ -25,7 +25,7 @@ const STATIC: Readonly<Record<string, { file: string; type: string }>> = {
 
 export const UI_DIR = fileURLToPath(new URL('../../ui/', import.meta.url));
 
-const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'";
+export const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'";
 
 /** Through the tunnel, Telegram's web client may show the page in its frame; nothing else may frame it. */
 function securityHeaders(viaTunnel: boolean): Record<string, string> {
