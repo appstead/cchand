@@ -6,7 +6,7 @@
   "type": "module",
   "engines": { "node": ">=22" },
   "bin": { "cchand": "dist/src/cli.js" },
-  "files": ["dist/src", "ui"],
+  "files": ["dist/src", "ui", "library.yaml", "docs/assets/icon-256.png"],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit && tsc -p test/ui --noEmit",

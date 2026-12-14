@@ -37,6 +37,28 @@ npm pack            # writes cchand-0.0.0.tgz
 Then install it on the server and on the laptop, sign Claude in on the server and start the web UI:
 **[step-by-step guide](docs/guide.md)**.
 
+## In Claudestrator
+
+cchand is also a [Claudestrator](https://github.com/appstead/claudestrator) plugin: **Add plugin → cchand** in its
+dashboard, then allow its program to run. It adds two pages:
+
+- **Sessions**: this laptop's sessions, each server's, those waiting on a server for this laptop, and those of your
+  other laptops, with Send, Bring back, Move to laptop and Take here, each shown step by step. A session on a server
+  opens with its transcript, Claude's pane and a reply box.
+- **Servers**: the servers this laptop talks to (add one by its ssh host, or from Claudestrator's machines), how each
+  link is, Claude's sign-in there, and a switch that keeps this laptop reachable from the phone while Claudestrator is
+  open.
+
+The server needs what parts 2 and 3 of the [guide](docs/guide.md) set up: cchand, tmux and Claude Code. The plugin
+does the rest itself: it starts `cchand serve` on the server when it is not running (`cchand serve --ensure`), and
+reaches it through ssh, forwarding the server's owner socket to this laptop; no port is opened on either side. It
+needs macOS or Linux and OpenSSH 6.7 or newer (for forwarding Unix sockets).
+
+With several laptops, each connects to the server as itself (`~/.cchand/laptop.json`). A session moves from one to
+another through the server: **Move to laptop** (or **Send** to a laptop) leaves it waiting there, and **Take here** on
+the other laptop takes it into that laptop's own checkout of the repository, on the branch `handoff/<id>`. The laptop
+it left knows it moved on, and will not send it again over the newer copy.
+
 ## Development
 
 ```sh
