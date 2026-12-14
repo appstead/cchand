@@ -39,6 +39,18 @@ async function lastLines(file: string): Promise<string> {
   return text.trimEnd().split('\n').slice(-LOG_LINES).join('\n');
 }
 
+/**
+ * Why serve stopped, in one line, from the end of its log: a port taken, most often by a serve from before owner.json
+ * (an older cchand, or one run as a service), else its last error. Node's own last line names only its version.
+ */
+export function whyStopped(tail: string): string {
+  const taken = /EADDRINUSE\D*?((?:\d{1,3}\.){3}\d{1,3}:\d+)/.exec(tail);
+  if (taken !== null) return `${taken[1] ?? 'its port'} is taken: another cchand serve may run there (an older one, or one run as a service); restart it, then try again`;
+  const lines = tail.split('\n').map((l) => l.trim()).filter((l) => l !== '' && !/^Node\.js v\d/.test(l));
+  const error = lines.filter((l) => /\b\w*Error\b:/.test(l)).at(-1);
+  return (error ?? lines.at(-1) ?? 'no reason in its log').slice(0, 300);
+}
+
 export async function ensureServe({ stateDir, runner, command, nowMs, pause, timeoutMs = ENSURE_TIMEOUT_MS, alive = isAlive }: EnsureArgs): Promise<EnsureResult> {
   const deadline = nowMs() + timeoutMs;
   const timeout = (): EnsureResult => ({ ok: false, reason: 'timeout', message: `cchand serve did not answer within ${timeoutMs / 1000} s; see ${serveLog(stateDir)}` });
@@ -68,7 +80,8 @@ export async function ensureServe({ stateDir, runner, command, nowMs, pause, tim
       const owner = await running({ stateDir, alive });
       if (owner !== null) return { ok: true, owner, started: true };
       if ((await runner.run('tmux', ['has-session', '-t', `=${UI_SESSION}`])).code !== 0) {
-        return { ok: false, reason: 'serve_failed', message: `cchand serve stopped as it started:\n${await lastLines(serveLog(stateDir))}` };
+        const tail = await lastLines(serveLog(stateDir));
+        return { ok: false, reason: 'serve_failed', message: `cchand serve stopped as it started: ${whyStopped(tail)}\n${tail}` };
       }
     }
     return timeout();

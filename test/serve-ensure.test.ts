@@ -9,7 +9,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ExecResult, Runner } from '../src/exec.js';
 import { bearerMatches, ownerFiles, prepareOwner, publishOwner, readOwner, type Owner } from '../src/owner.js';
-import { ensureServe, serveLog } from '../src/serve-ensure.js';
+import { ensureServe, serveLog, whyStopped } from '../src/serve-ensure.js';
 import { serverHome } from './helpers.js';
 
 const result = (code: number, stderr = ''): ExecResult => ({ code, stdout: '', stderr });
@@ -82,6 +82,14 @@ test('ensureServe: none runs, or owner.json names a dead one: one is started in 
   }
 });
 
+test("whyStopped: a port taken says what holds it most often; else the last error, never the line of Node's version", () => {
+  const node = 'file:///x/web.js:264\n  throw new Error(`opening the listener`)\n\nError: opening the listener on 127.0.0.1:7433\n  [cause]: Error: listen EADDRINUSE: address already in use 127.0.0.1:7433\n}\n\nNode.js v22.23.5';
+  assert.match(whyStopped(node), /^127\.0\.0\.1:7433 is taken/);
+  assert.equal(whyStopped('starting\nTypeError: x is not a function\n    at y\n\nNode.js v22.23.5\n'), 'TypeError: x is not a function');
+  assert.equal(whyStopped('just a line\nNode.js v22.0.0'), 'just a line');
+  assert.equal(whyStopped(''), 'no reason in its log');
+});
+
 test('ensureServe: two at once start one serve, and both get it', async () => {
   const stateDir = stateOf();
   const tmux = fakeTmux({ start: () => fakeServe({ stateDir }) });
@@ -100,6 +108,7 @@ test('ensureServe: no tmux, a serve that stops as it starts, and one that never 
   fs.writeFileSync(serveLog(stateDir), `${Array.from({ length: 30 }, (_, i) => `line ${i}`).join('\n')}\nError: listen EADDRINUSE 127.0.0.1:7433\n`);
   const failed = await ensureServe(args(stateDir, fakeTmux({ start: async () => undefined, alive: () => false })));
   assert.ok(!failed.ok && failed.reason === 'serve_failed', JSON.stringify(failed));
+  assert.match(failed.message, /^cchand serve stopped as it started: 127\.0\.0\.1:7433 is taken: another cchand serve may run there/);
   assert.match(failed.message, /EADDRINUSE/);
   assert.doesNotMatch(failed.message, /line 10\n/, 'only its last lines');
 

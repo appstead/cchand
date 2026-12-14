@@ -189,7 +189,9 @@ export class HostLink {
     }
     if (r.code !== 0) {
       const said = typeof parsed === 'object' && parsed !== null && 'message' in parsed && typeof parsed.message === 'string' ? parsed.message : lastLine(r.stderr);
-      return { state: 'unreachable', error: `cchand serve did not start on ${this.host}: ${lastLine(said) || `exit ${r.code}`}` };
+      // A refusal's first line says why; what follows it is the log behind it.
+      const why = said.split('\n')[0]?.trim() ?? '';
+      return { state: 'unreachable', error: `cchand serve did not start on ${this.host}: ${why || `exit ${r.code}`}` };
     }
     const owner = parseOwner(parsed);
     if (owner === null) return { state: 'incompatible', version: 'unknown', error: `cchand on ${this.host} answered in a form this one does not know: update cchand there` };
