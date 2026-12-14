@@ -7,7 +7,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readHandoff } from '../src/handoff.js';
 import { readOrigin } from '../src/laptops.js';
-import { pullSession, pushSession } from '../src/laptop.js';
+import { PULL_STEPS, PUSH_STEPS, pullSession, pushSession } from '../src/laptop.js';
 import { parseSessionId } from '../src/session-id.js';
 import { folderOf } from '../src/transcript.js';
 import { fakeRemote, git, laptopWithSession, MAC, server, sessionLine } from './helpers.js';
@@ -26,8 +26,10 @@ test('push, then pull: the session, its unsaved work and the settings go; the se
   const remote = fakeRemote(s);
   const cwd = path.join(l.repo, 'pkg');
 
-  const pushed = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote, cli, nowMs: NOW, id: null, cwd, laptop: MAC, forLaptop: null, fork: false });
+  const steps: string[] = [];
+  const pushed = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote, cli, nowMs: NOW, id: null, cwd, laptop: MAC, forLaptop: null, fork: false, onStep: (s) => steps.push(s) });
   assert.ok(pushed.ok, JSON.stringify(pushed));
+  assert.deepEqual(steps, PUSH_STEPS.map((s) => s.key));
   assert.deepEqual(pushed.hooksWithLocalPaths, ['PreToolUse']);
   assert.equal(pushed.wholeHistory, true, 'the server had none of the repository');
   assert.deepEqual(pushed.attach, ['ssh', 'droplet', '-t', 'tmux', 'attach-session', '-t', `=cchand-${id}`]);
@@ -56,8 +58,10 @@ test('push, then pull: the session, its unsaved work and the settings go; the se
   fs.utimesSync(serverTranscript, OLD, OLD);
   fs.writeFileSync(path.join(serverCwd, 'server.txt'), 'from the server\n');
 
-  const pulled = await pullSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, remote, id });
+  const pullSteps: string[] = [];
+  const pulled = await pullSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, remote, id, onStep: (s) => pullSteps.push(s) });
   assert.ok(pulled.ok, JSON.stringify(pulled));
+  assert.deepEqual(pullSteps, PULL_STEPS.map((s) => s.key));
   assert.equal(pulled.outcome.kind, 'updated');
   assert.equal(pulled.branch, `handoff/${id}`);
   assert.equal(pulled.from, 'feat/x');

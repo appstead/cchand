@@ -112,6 +112,25 @@ export function laptopNamed({ laptops, named }: { laptops: readonly Laptop[]; na
     : { ok: false, reason: 'ambiguous_laptop', message: `${byName.length} laptops are named ${named}: name one by its id: ${byName.map((l) => l.id).join(', ')}` };
 }
 
+/** The steps of a push, as a page shows them; `onStep` is told each as it starts. */
+export const PUSH_STEPS = [
+  { key: 'check', label: 'Checking the session and the server' },
+  { key: 'pack', label: 'Packing its code, transcript and settings' },
+  { key: 'upload', label: 'Copying them to the server' },
+  { key: 'accept', label: 'Handing it over on the server' },
+] as const;
+
+export const PULL_STEPS = [
+  { key: 'release', label: 'Stopping Claude and packing the work on the server' },
+  { key: 'download', label: 'Copying it here' },
+  { key: 'code', label: 'Taking the work as the branch handoff/<id>' },
+  { key: 'transcript', label: 'Putting the transcript in place' },
+  { key: 'done', label: 'Letting the server drop its checkout' },
+] as const;
+
+export type Step = (key: string) => void;
+const noStep: Step = () => undefined;
+
 export interface PushArgs extends LaptopArgs {
   id: SessionId | null;
   cwd: string;
@@ -120,9 +139,11 @@ export interface PushArgs extends LaptopArgs {
   forLaptop: Laptop | null;
   /** Send a copy under a new id, the session here staying as it is: for one that went on on another laptop. */
   fork: boolean;
+  onStep?: Step;
 }
 
-export async function pushSession({ claudeDir, stateDir, home, remote, cli, nowMs, id, cwd, laptop, forLaptop, fork }: PushArgs): Promise<PushResult> {
+export async function pushSession({ claudeDir, stateDir, home, remote, cli, nowMs, id, cwd, laptop, forLaptop, fork, onStep = noStep }: PushArgs): Promise<PushResult> {
+  onStep('check');
   const session = await pick({ claudeDir, id, cwd });
   if (session === null) return { ok: false, reason: 'no_session', message: id === null ? `no session of ${cwd}` : `no session ${id} on this machine` };
   if (isActive({ session, nowMs })) return { ok: false, reason: 'active', message: `session ${session.id} is being written: close claude first` };
@@ -151,6 +172,7 @@ export async function pushSession({ claudeDir, stateDir, home, remote, cli, nowM
   const candidate = await suggestBase({ cwd: session.cwd });
   const has = candidate !== null && (await remote.run('git', ['-C', `${REPOS}/${repo}`, 'cat-file', '-e', `${candidate}^{commit}`])).code === 0;
 
+  onStep('pack');
   const stage = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cchand-push-'));
   try {
     const code = await exportCode({ cwd: session.cwd, id: sent, out: path.join(stage, BUNDLE), base: has ? candidate : null });
@@ -180,10 +202,12 @@ export async function pushSession({ claudeDir, stateDir, home, remote, cli, nowM
       },
     });
 
+    onStep('upload');
     const incoming = incomingOf(sent);
     await remote.run('rm', ['-rf', '--', incoming]);
     await remote.run('mkdir', ['-p', '--', path.posix.dirname(incoming)]);
     await remote.upload({ from: stage, to: incoming });
+    onStep('accept');
     const from = ['--from', laptop.id, '--name', laptop.name];
     const accepted = await remote.run('cchand', forLaptop === null ? ['accept', sent, ...from] : ['park', sent, '--for', forLaptop.id, ...from]);
     if (accepted.code !== 0) return remoteFailure(`${remote.host} did not take it`, accepted);
@@ -238,7 +262,8 @@ export type PullSessionResult =
     }
   | Failure;
 
-export async function pullSession({ claudeDir, stateDir, remote, id }: Pick<LaptopArgs, 'claudeDir' | 'stateDir' | 'remote'> & { id: SessionId }): Promise<PullSessionResult> {
+export async function pullSession({ claudeDir, stateDir, remote, id, onStep = noStep }: Pick<LaptopArgs, 'claudeDir' | 'stateDir' | 'remote'> & { id: SessionId; onStep?: Step }): Promise<PullSessionResult> {
+  onStep('release');
   const handoff = await readHandoff({ stateDir, id });
   if (handoff === null) return { ok: false, reason: 'not_handed_off', message: `session ${id} was not sent from here` };
   const released = await remote.run('cchand', ['release', id]);
@@ -253,18 +278,22 @@ export async function pullSession({ claudeDir, stateDir, remote, id }: Pick<Lapt
   const parent = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cchand-pull-'));
   try {
     const stage = path.join(parent, id);
+    onStep('download');
     await remote.download({ from: outgoingOf(id), to: stage });
     const read = await readTransfer({ dir: stage, id });
     if (!read.ok) return { ok: false, reason: 'bad_transfer', message: read.message };
     const { code } = read.manifest;
 
+    onStep('code');
     const top = await new Git(handoff.cwd).run(['rev-parse', '--show-toplevel']);
     if (top.code !== 0) return { ok: false, reason: 'not_repo', message: `${handoff.cwd} is not in a git repository any more` };
     const imported = await importCode({ dir: top.stdout.trim(), id, bundle: code.bundle ? path.join(stage, BUNDLE) : null, head: code.head });
     if (!imported.ok) return imported;
     const from = (await new Git(handoff.cwd).run(['symbolic-ref', '--short', '-q', 'HEAD'])).stdout.trim();
 
+    onStep('transcript');
     const pulled = await pullTranscript({ claudeDir, stateDir, id, cwd: handoff.cwd, source: path.join(stage, TRANSCRIPT) });
+    onStep('done');
     const done = await remote.run('cchand', ['release', id, '--done']);
     const result = { ok: true as const, id, outcome: pulled.outcome, writtenHereAfterHandoff: pulled.writtenHereAfterHandoff, branch: imported.branch, from };
     return done.code === 0 ? result : { ...result, serverNote: remoteFailure(`${remote.host} kept its checkout of the session`, done).message };

@@ -8,7 +8,7 @@ import { commitsHere, findCheckout } from './checkouts.js';
 import { importCode } from './code.js';
 import type { ExecResult } from './exec.js';
 import { parseLaptopId, parseLaptopName, type Laptop } from './laptop-id.js';
-import { remoteFailure, type Failure } from './laptop.js';
+import { remoteFailure, type Failure, type Step } from './laptop.js';
 import { isRemote } from './git-remote.js';
 import { MAX_HAVE } from './parked-records.js';
 import { pullTranscript, type PullOutcome } from './pull.js';
@@ -65,7 +65,17 @@ export interface TakeArgs {
   into: string | null;
   /** Take it though it waits for another laptop. */
   anyway: boolean;
+  onStep?: Step;
 }
+
+export const TAKE_STEPS = [
+  { key: 'find', label: 'Finding this laptop\'s checkout of the repository' },
+  { key: 'pack', label: 'Packing the work on the server' },
+  { key: 'download', label: 'Copying it here' },
+  { key: 'code', label: 'Taking the work as the branch handoff/<id>' },
+  { key: 'transcript', label: 'Putting the transcript in place' },
+  { key: 'taken', label: 'Letting the server know' },
+] as const;
 
 export type TakeResult =
   | {
@@ -83,7 +93,8 @@ export type TakeResult =
 
 const failed = (what: string, r: ExecResult, remote: Remote): Failure => remoteFailure(`${remote.host} ${what}`, r);
 
-export async function takeSession({ claudeDir, stateDir, remote, id, laptop, into, anyway }: TakeArgs): Promise<TakeResult> {
+export async function takeSession({ claudeDir, stateDir, remote, id, laptop, into, anyway, onStep = () => undefined }: TakeArgs): Promise<TakeResult> {
+  onStep('find');
   const listed = await waitingOn(remote);
   if (!listed.ok) return listed;
   const waiting = listed.waiting.find((w) => w.id === id);
@@ -97,14 +108,17 @@ export async function takeSession({ claudeDir, stateDir, remote, id, laptop, int
   const parent = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cchand-take-'));
   try {
     const stage = path.join(parent, id);
+    onStep('pack');
     // Packed from a commit this checkout has: the bundle holds only what it lacks.
     const have = await commitsHere({ dir: checkout, max: MAX_HAVE });
     const packed = await remote.run('cchand', ['bundle', id, '--have', ...have]);
     if (packed.code !== 0) return failed('did not pack it', packed, remote);
+    onStep('download');
     await remote.download({ from: outgoingOf(id), to: stage });
     const read = await readTransfer({ dir: stage, id });
     if (!read.ok) return { ok: false, reason: 'bad_transfer', message: read.message };
     const { code } = read.manifest;
+    onStep('code');
     const imported = await importCode({ dir: checkout, id, bundle: code.bundle ? path.join(stage, BUNDLE) : null, head: code.head });
     if (!imported.ok) return imported;
 
@@ -114,7 +128,9 @@ export async function takeSession({ claudeDir, stateDir, remote, id, laptop, int
       (st) => (st.isDirectory() ? inRepo : checkout),
       () => checkout,
     );
+    onStep('transcript');
     const pulled = await pullTranscript({ claudeDir, stateDir, id, cwd, source: path.join(stage, TRANSCRIPT) });
+    onStep('taken');
     const done = await remote.run('cchand', ['taken', id, '--by', laptop.id, '--name', laptop.name]);
     const result = { ok: true as const, id, outcome: pulled.outcome, checkout, cwd, branch: imported.branch };
     return done.code === 0 ? result : { ...result, serverNote: failed('still keeps it', done, remote).message };

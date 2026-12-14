@@ -10,7 +10,7 @@ import { helloLaptop } from '../src/laptops.js';
 import { laptopNamed, pullSession, pushSession } from '../src/laptop.js';
 import { readMoved, readParked } from '../src/parked-records.js';
 import { parseSessionId, type SessionId } from '../src/session-id.js';
-import { takeSession } from '../src/take.js';
+import { TAKE_STEPS, takeSession } from '../src/take.js';
 import { folderOf } from '../src/transcript.js';
 import { clone, CLI_SCRIPT, fakeRemote, git, laptopWithSession, LINUX, MAC, server, sessionLine, tmp } from './helpers.js';
 
@@ -54,8 +54,10 @@ test('push --for, then take: B gets the work as a branch of its own checkout and
   assert.equal((await readHandoff({ stateDir: a.stateDir, id }))?.for, 'thinkpad');
   const before = git(b.checkout, 'status', '--porcelain', '--branch');
 
-  const r = await take({ b, remote });
+  const steps: string[] = [];
+  const r = await takeSession({ claudeDir: b.claudeDir, stateDir: b.stateDir, remote, id, laptop: LINUX, into: null, anyway: false, onStep: (s) => steps.push(s) });
   assert.ok(r.ok, JSON.stringify(r));
+  assert.deepEqual(steps, TAKE_STEPS.map((s) => s.key));
   assert.deepEqual([r.checkout, r.cwd, r.branch, r.outcome.kind], [b.checkout, b.checkout, `handoff/${id}`, 'created'], 'pkg/ is only on the branch');
   assert.equal(git(b.checkout, 'show', `handoff/${id}:pkg/wip.txt`), 'unsaved');
   assert.equal(git(b.checkout, 'status', '--porcelain', '--branch'), before, "B's checkout is untouched");
