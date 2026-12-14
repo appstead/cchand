@@ -459,10 +459,12 @@ Once set up, a typical day:
 Restart the UI (after a new token or an update):
 
 ```sh
-ssh myserver "tmux kill-session -t cchand-ui; tmux new-session -d -s cchand-ui 'cchand serve >> ~/.cchand/serve.log 2>&1'"
+ssh myserver "tmux kill-session -t cchand-ui; cchand serve --ensure"
 ```
 
-A restart does not touch running sessions. The phone opens the Mini App again from the bot; the browser stays paired.
+If you run `cchand serve` as a service of your own (systemd and the like), restart that instead
+(`systemctl --user restart cchand`): until it is, the old serve keeps the port, and a new one cannot start. A restart
+does not touch running sessions. The phone opens the Mini App again from the bot; the browser stays paired.
 
 Update cchand: build a new package (part 1) and install it on both machines as in parts 2 and 5, then restart the
 UI.
