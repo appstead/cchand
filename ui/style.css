@@ -183,12 +183,34 @@ input.switch { appearance: none; width: 42px; height: 24px; border-radius: 999px
 input.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: left 0.15s; }
 input.switch:checked { background: var(--accent); }
 input.switch:checked::after { left: 21px; }
-main.embed { padding: 20px 24px; }
-
-/* The Claudestrator plugin's page. */
-main.embed h2 { margin-top: 22px; }
+/* The Claudestrator plugin's page, at the dashboard's scale around it: 13 px text, as an editor's (dialogs too). */
+body.console { font-size: 13px; }
+body.console h1 { font-size: 20px; margin: 0 0 12px; }
+body.console h2 { font-size: 14px; margin: 18px 0 8px; }
+body.console .panel > h2:first-child, body.console .modal > h2:first-child { margin-top: 0; }
+body.console .small, body.console .sessions th, body.console .question { font-size: 12px; }
+body.console .badge { font-size: 11px; padding: 2px 8px; }
+body.console p { margin: 8px 0; }
+body.console .panel { padding: 14px 18px; margin: 12px 0; border-radius: 8px; }
+body.console .modal { padding: 20px 24px; border-radius: 10px; }
+body.console .card { padding: 12px 14px; border-radius: 8px; }
+body.console .banner { padding: 8px 12px; border-radius: 8px; }
+body.console pre, body.console .copy code { font-size: 12px; }
+body.console .said { font-size: 13px; }
+body.console .chat { border-radius: 8px; gap: 8px; }
+body.console ul.checks, body.console ul.steps, body.console ul.findings { gap: 8px; margin: 10px 0; }
+body.console table.sessions { border-radius: 8px; }
+body.console .sessions th, body.console .sessions td { padding: 8px 12px; }
+body.console input { padding: 6px 10px; }
+body.console select { padding: 5px 10px; }
+body.console button { padding: 6px 12px; }
+body.console button.small { padding: 3px 9px; font-size: 12px; }
+body.console .switchrow { padding: 6px 0; }
+body.console input.switch { width: 34px; height: 20px; }
+body.console input.switch::after { width: 14px; height: 14px; }
+body.console input.switch:checked::after { left: 17px; }
+main.embed { padding: 16px 20px; }
 main.embed section.group { margin: 0 0 8px; }
-main.embed .small { font-size: 12.5px; }
 button.small { padding: 5px 10px; font-size: 13px; }
 p.ok, span.ok { color: var(--ok); }
 .copy { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
@@ -200,4 +222,4 @@ form.reply input { width: auto; flex: 1; }
 details.bot { margin: 10px 0; }
 details.bot > summary { cursor: pointer; color: var(--muted); }
 details.bot > .panel { background: var(--bg); padding: 14px 16px; margin: 10px 0; }
-details.bot > .panel h2 { margin-top: 0; font-size: 15px; }
+details.bot > .panel h2 { margin-top: 0; font-size: 13px; }
