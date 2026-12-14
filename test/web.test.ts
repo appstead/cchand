@@ -94,7 +94,7 @@ function request({ port, method = 'GET', path: p, headers = {}, body }: { port: 
 
 async function web({ publicHost = () => null }: { publicHost?: () => string | null } = {}): Promise<{ port: number; tunnelPort: number; stateDir: string; close: () => Promise<void> }> {
   const stateDir = tmp('web-state');
-  const servers = await serveWeb({ stateDir, listen: '127.0.0.1', port: 0, routes: webRoutes({ home: stateDir, runner: none, claudeRunner: none, laptopSocket: path.join(stateDir, 'laptop.sock'), cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined }), nowMs: () => NOW, publicHost });
+  const servers = await serveWeb({ stateDir, listen: '127.0.0.1', port: 0, routes: webRoutes({ home: stateDir, runner: none, claudeRunner: none, cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined }), nowMs: () => NOW, publicHost });
   return { port: (servers.page.address() as AddressInfo).port, tunnelPort: (servers.tunnel.address() as AddressInfo).port, stateDir, close: () => servers.close() };
 }
 

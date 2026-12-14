@@ -1,19 +1,25 @@
 // `cchand connect`: the laptop's client listens on a Unix socket of its own (0600, in a 0700 folder), and ssh forwards
-// a socket on the server to it (`ssh -R`). Only the laptop opens the tunnel; closing `connect` closes it. After sleep
-// or a dropped network ssh exits, and the tunnel is opened again with a growing pause.
+// the server's socket of this laptop to it (`ssh -R`). Only the laptop opens the tunnel; closing `connect` closes it.
+// After sleep or a dropped network ssh exits, and the tunnel is opened again with a growing pause.
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
 import { handle, type ClientContext, type Reply } from './client-api.js';
 import { writeParcel } from './parcel.js';
+import type { Laptop } from './laptop-id.js';
 import type { Remote } from './remote.js';
-import { STATE } from './server-paths.js';
+import { laptopSocketOf } from './server-paths.js';
 
-/** The socket on the server the web UI reaches the laptop through, under the remote home. */
-export const REMOTE_SOCKET = `${STATE}/laptop.sock`;
-export const LOCAL_SOCKET = 'client.sock';
 export const LOG = 'client.log';
+
+/** The client's socket and the lock of one `connect` to `host`: one tunnel to a server at a time, several servers at once. */
+export function connectFiles({ stateDir, host }: { stateDir: string; host: string }): { socket: string; lock: string } {
+  // A hash, not the host: a socket path is short (104 bytes on macOS), and a host may hold `@`, `:` or `[`.
+  const key = createHash('sha256').update(host).digest('hex').slice(0, 16);
+  return { socket: path.join(stateDir, 'connect', `${key}.sock`), lock: path.join(stateDir, 'connect', `${key}.lock`) };
+}
 
 async function logLine({ stateDir, entry }: { stateDir: string; entry: Record<string, unknown> }): Promise<void> {
   await fs.promises.appendFile(path.join(stateDir, LOG), `${JSON.stringify(entry)}\n`, { mode: 0o600 });
@@ -80,8 +86,36 @@ export function nextPause({ previousMs, heldMs }: { previousMs: number; heldMs: 
   return Math.min(Math.max(previousMs * 2, 1000), 30_000);
 }
 
+export type Hello = { ok: true; socket: string } | { ok: false; reachable: boolean; message: string };
+
+/** The server's answer to `laptop hello` names the socket of this laptop under its home, and nothing else. */
+function helloSocket({ stdout, laptop }: { stdout: string; laptop: Laptop }): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  const socket = typeof parsed === 'object' && parsed !== null && 'socket' in parsed ? parsed.socket : null;
+  if (typeof socket !== 'string' || !path.posix.isAbsolute(socket) || !socket.endsWith(`/${laptopSocketOf(laptop.id)}`)) return null;
+  // `ssh -R` splits its argument at `:`; `..` would leave the home.
+  return /[:\p{Cc}]/u.test(socket) || socket.split('/').includes('..') ? null : socket;
+}
+
+/** Tells the server which laptop opens a tunnel; it answers with where the tunnel ends, having cleared what this laptop left there. */
+export async function sayHello({ remote, laptop }: { remote: Remote; laptop: Laptop }): Promise<Hello> {
+  const r = await remote.run('cchand', ['laptop', 'hello', '--id', laptop.id, '--name', laptop.name]);
+  // 255 is ssh's own failure: the server was not reached at all.
+  if (r.code === 255) return { ok: false, reachable: false, message: r.stderr.trim().split('\n').pop() || `cannot reach ${remote.host}` };
+  const socket = r.code === 0 ? helloSocket({ stdout: r.stdout, laptop }) : null;
+  if (socket !== null) return { ok: true, socket };
+  const said = (r.stderr.trim() || r.stdout.trim()).split('\n').pop() ?? '';
+  return { ok: false, reachable: true, message: `cchand on ${remote.host} did not take this laptop${said === '' ? '' : ` (${said.slice(0, 300)})`}: update it there` };
+}
+
 export interface TunnelArgs {
   remote: Remote;
+  laptop: Laptop;
   localSocket: string;
   /** Called with each line worth telling the user. */
   say: (line: string) => void;
@@ -90,20 +124,21 @@ export interface TunnelArgs {
   nowMs?: () => number;
 }
 
-/** Keeps `ssh -R` open until stopped. The server's old socket is removed first: sshd does not bind over a stale one. */
-export async function runTunnel({ remote, localSocket, say, stopped, nowMs = Date.now }: TunnelArgs): Promise<void> {
+/** Keeps `ssh -R` open until stopped. Each time, `hello` first: sshd does not bind over the socket a dead tunnel left. */
+export async function runTunnel({ remote, laptop, localSocket, say, stopped, nowMs = Date.now }: TunnelArgs): Promise<void> {
   let stop = false;
   void stopped.then(() => {
     stop = true;
   });
   let pause = 0;
+  let remoteSocket: string | null = null;
   while (!stop) {
-    const home = (await remote.run('printenv', ['HOME'])).stdout.trim();
-    if (path.posix.isAbsolute(home)) {
-      await remote.run('rm', ['-f', '--', REMOTE_SOCKET]);
+    const hello = await sayHello({ remote, laptop });
+    if (hello.ok) {
+      remoteSocket = hello.socket;
       const started = nowMs();
-      say(`connected to ${remote.host}`);
-      const ssh = spawn('ssh', ['-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', '-R', `${home}/${REMOTE_SOCKET}:${localSocket}`, remote.host], { stdio: ['ignore', 'ignore', 'pipe'] });
+      say(`connected to ${remote.host} as ${laptop.name}`);
+      const ssh = spawn('ssh', ['-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', '-R', `${hello.socket}:${localSocket}`, remote.host], { stdio: ['ignore', 'ignore', 'pipe'] });
       let stderr = '';
       ssh.stderr.on('data', (d: Buffer) => {
         stderr = (stderr + d.toString('utf8')).slice(-2000);
@@ -119,10 +154,10 @@ export async function runTunnel({ remote, localSocket, say, stopped, nowMs = Dat
       pause = nextPause({ previousMs: pause, heldMs: nowMs() - started });
     } else {
       pause = nextPause({ previousMs: pause, heldMs: 0 });
-      say(`cannot reach ${remote.host}`);
+      say(hello.reachable ? hello.message : `cannot reach ${remote.host}: ${hello.message}`);
     }
     say(`opening it again in ${Math.round(pause / 1000)} s`);
     await Promise.race([new Promise((resolve) => setTimeout(resolve, pause)), stopped]);
   }
-  await remote.run('rm', ['-f', '--', REMOTE_SOCKET]);
+  if (remoteSocket !== null) await remote.run('rm', ['-f', '--', remoteSocket]);
 }

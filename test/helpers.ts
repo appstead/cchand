@@ -3,10 +3,23 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { parseLaptopId, type Laptop } from '../src/laptop-id.js';
 
 export const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }).trim();
 
 export const tmp = (prefix: string): string => fs.mkdtempSync(path.join(os.tmpdir(), `cchand-${prefix}-`));
+
+/** A server home short enough for a laptop's socket under it: a Unix socket path is at most 104 bytes on macOS. */
+export const serverHome = (): string => fs.mkdtempSync('/tmp/cchand-s-');
+
+const laptopId = (text: string): Laptop['id'] => {
+  const id = parseLaptopId(text);
+  if (id === null) throw new Error(`not a laptop id: ${text}`);
+  return id;
+};
+
+export const MAC: Laptop = { id: laptopId('3f1c9a52-7d4e-4b8a-9c61-0a2b3c4d5e6f'), name: 'mac' };
+export const LINUX: Laptop = { id: laptopId('8e2d4f60-1a3b-4c5d-8e9f-a0b1c2d3e4f5'), name: 'thinkpad' };
 
 export function commitFile({ dir, name, text, message }: { dir: string; name: string; text: string; message: string }): void {
   fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });

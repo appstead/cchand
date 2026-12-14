@@ -8,6 +8,7 @@ import { exportCode, importCode, suggestBase } from './code.js';
 import type { ExecResult } from './exec.js';
 import { Git } from './git.js';
 import { readHandoff, recordHandoff } from './handoff.js';
+import type { Laptop } from './laptop-id.js';
 import { sha256File } from './hash.js';
 import { cchandCommand, cchandHooks, isCchandGroup } from './hook.js';
 import { pullTranscript, type PullOutcome } from './pull.js';
@@ -75,7 +76,7 @@ function hooksWithPath({ hooks, home }: { hooks: Record<string, unknown[]> | nul
     .map(([event]) => event);
 }
 
-export async function pushSession({ claudeDir, stateDir, home, remote, cli, nowMs, id, cwd }: LaptopArgs & { id: SessionId | null; cwd: string }): Promise<PushResult> {
+export async function pushSession({ claudeDir, stateDir, home, remote, cli, nowMs, id, cwd, laptop }: LaptopArgs & { id: SessionId | null; cwd: string; laptop: Laptop }): Promise<PushResult> {
   const session = await pick({ claudeDir, id, cwd });
   if (session === null) return { ok: false, reason: 'no_session', message: id === null ? `no session of ${cwd}` : `no session ${id} on this machine` };
   if (isActive({ session, nowMs })) return { ok: false, reason: 'active', message: `session ${session.id} is being written: close claude first` };
@@ -127,7 +128,7 @@ export async function pushSession({ claudeDir, stateDir, home, remote, cli, nowM
     await remote.run('rm', ['-rf', '--', incoming]);
     await remote.run('mkdir', ['-p', '--', path.posix.dirname(incoming)]);
     await remote.upload({ from: stage, to: incoming });
-    const accepted = await remote.run('cchand', ['accept', session.id]);
+    const accepted = await remote.run('cchand', ['accept', session.id, '--from', laptop.id, '--name', laptop.name]);
     if (accepted.code !== 0) return remoteFailure(`${remote.host} did not take it`, accepted);
 
     await recordHandoff({ stateDir, handoff: { id: session.id, host: remote.host, sha256, at: new Date(nowMs).toISOString(), cwd: session.cwd } });

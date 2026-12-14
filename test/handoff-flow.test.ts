@@ -7,11 +7,12 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exec } from '../src/exec.js';
 import { readHandoff } from '../src/handoff.js';
+import { readOrigin } from '../src/laptops.js';
 import { pullSession, pushSession } from '../src/laptop.js';
 import type { Remote } from '../src/remote.js';
 import { parseSessionId } from '../src/session-id.js';
 import { folderOf } from '../src/transcript.js';
-import { git, laptopWithSession, sessionLine, tmp } from './helpers.js';
+import { git, laptopWithSession, MAC, sessionLine, tmp } from './helpers.js';
 
 const id = parseSessionId('a674947e-59dc-49d6-9e65-d665e9ae4821');
 assert.ok(id);
@@ -49,7 +50,7 @@ test('push, then pull: the session, its unsaved work and the settings go; the se
   const remote = fakeRemote(s);
   const cwd = path.join(l.repo, 'pkg');
 
-  const pushed = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote, cli, nowMs: NOW, id: null, cwd });
+  const pushed = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote, cli, nowMs: NOW, id: null, cwd, laptop: MAC });
   assert.ok(pushed.ok, JSON.stringify(pushed));
   assert.deepEqual(pushed.hooksWithLocalPaths, ['PreToolUse']);
   assert.equal(pushed.wholeHistory, true, 'the server had none of the repository');
@@ -68,8 +69,10 @@ test('push, then pull: the session, its unsaved work and the settings go; the se
   assert.equal((await readHandoff({ stateDir: l.stateDir, id }))?.host, 'droplet');
   assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(l.claudeDir, 'settings.json'), 'utf8')).hooks).sort(), ['PreToolUse', 'SessionStart']);
   assert.equal(fs.existsSync(path.join(s.home, '.cchand', 'incoming', id)), false, 'what arrived is cleaned up');
+  const origin = await readOrigin({ home: s.home, id });
+  assert.deepEqual([origin?.id, origin?.name], [MAC.id, MAC.name], 'the server knows which laptop sent it');
 
-  const again = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote, cli, nowMs: NOW, id, cwd });
+  const again = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote, cli, nowMs: NOW, id, cwd, laptop: MAC });
   assert.ok(!again.ok && again.reason === 'handed_off', 'a session away is not sent twice');
 
   // The server goes on: claude writes, the agent changes a file.
@@ -89,6 +92,7 @@ test('push, then pull: the session, its unsaved work and the settings go; the se
   assert.equal(await readHandoff({ stateDir: l.stateDir, id }), null);
   assert.match(fs.readFileSync(path.join(s.home, 'tmux.log'), 'utf8'), new RegExp(`kill-session -t =cchand-${id}`));
   assert.equal(fs.existsSync(work), false, "the server's checkout is gone once the laptop has the session");
+  assert.equal(await readOrigin({ home: s.home, id }), null, 'and so is the record of where it came from');
   assert.equal(fs.existsSync(serverTranscript), true, 'the server keeps its transcript as history');
 });
 
@@ -96,7 +100,7 @@ test('push: a server where claude is not signed in is refused before anything is
   const l = laptop();
   const s = server();
   fs.writeFileSync(path.join(s.bin, 'claude'), `#!/bin/sh\ncase "$1" in --version) echo "2.1.337";; auth) echo '{"loggedIn":false,"loginExpiresAt":null}'; exit 1;; esac\n`, { mode: 0o755 });
-  const r = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote: fakeRemote(s), cli, nowMs: NOW, id, cwd: path.join(l.repo, 'pkg') });
+  const r = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote: fakeRemote(s), cli, nowMs: NOW, id, cwd: path.join(l.repo, 'pkg'), laptop: MAC });
   assert.ok(!r.ok && r.reason === 'server_not_ready');
   assert.equal(r.readiness?.login.state, 'signed-out');
   assert.equal(fs.existsSync(path.join(s.home, '.cchand')), false);
@@ -107,7 +111,7 @@ test('push: unsaved work that holds a credential is refused, named by file, and 
   const l = laptop();
   const s = server();
   fs.writeFileSync(path.join(l.repo, 'pkg', 'deploy.sh'), `KEY=AKIA${'IOSFODNN7EXAMPLE'}\n`);
-  const r = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote: fakeRemote(s), cli, nowMs: NOW, id, cwd: path.join(l.repo, 'pkg') });
+  const r = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote: fakeRemote(s), cli, nowMs: NOW, id, cwd: path.join(l.repo, 'pkg'), laptop: MAC });
   assert.ok(!r.ok && r.reason === 'secrets');
   assert.deepEqual(r.findings?.map((f) => f.file), ['pkg/deploy.sh']);
   assert.equal(fs.existsSync(path.join(s.home, '.cchand', 'incoming')), false);
@@ -116,6 +120,6 @@ test('push: unsaved work that holds a credential is refused, named by file, and 
 test('push: a session being written right now is refused', async () => {
   const l = laptop();
   fs.utimesSync(l.transcript, new Date(NOW), new Date(NOW));
-  const r = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote: fakeRemote(server()), cli, nowMs: NOW, id, cwd: path.join(l.repo, 'pkg') });
+  const r = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote: fakeRemote(server()), cli, nowMs: NOW, id, cwd: path.join(l.repo, 'pkg'), laptop: MAC });
   assert.ok(!r.ok && r.reason === 'active');
 });

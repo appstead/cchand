@@ -2,7 +2,8 @@
 import * as fs from 'node:fs';
 import { cancelLogin, finishLogin, startLogin } from './claude-login.js';
 import { exec, type Runner } from './exec.js';
-import { laptopList } from './laptop-link.js';
+import { laptopList, type LinkFailure } from './laptop-link.js';
+import { currentLaptop } from './laptops.js';
 import { checkReadiness, type Readiness } from './readiness.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 import { paneTail, stopTmux, typeReply } from './tmux.js';
@@ -22,8 +23,6 @@ export interface WebContext {
   runner: Runner;
   /** Runs `claude` with cchand's own Claude folder. */
   claudeRunner: Runner;
-  /** The socket `cchand connect` forwards to the laptop's client. */
-  laptopSocket: string;
   /** node and cchand's script here, for the hooks of sessions that run here. */
   cli: { node: string; script: string };
   nowMs: () => number;
@@ -52,7 +51,14 @@ export function webRoutes(ctx: WebContext): Routes {
   const jobs = new Jobs({ nowMs: ctx.nowMs, log: ctx.log });
   /** The laptop's sessions as it last listed them: while it is away, the page still shows them, marked as from then. */
   let lastLaptop: { sessions: LaptopSession[]; at: number } | null = null;
-  const flow = { home: ctx.home, runner: ctx.runner, laptopSocket: ctx.laptopSocket, cli: ctx.cli, ready, nowMs: ctx.nowMs, pause: ctx.pause };
+  const flow = { home: ctx.home, runner: ctx.runner, cli: ctx.cli, ready, nowMs: ctx.nowMs, pause: ctx.pause };
+
+  /** The sessions of the laptop connected last; no laptop yet is the same as one not connected. */
+  const listLaptop = async (timeoutMs?: number): Promise<{ ok: true; sessions: unknown[] } | LinkFailure> => {
+    const laptop = await currentLaptop({ home: ctx.home });
+    if (laptop === null) return { ok: false, reason: 'not_connected', message: 'no laptop has connected' };
+    return laptopList({ socket: serverPaths(ctx.home).laptopSocket(laptop.id), ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+  };
 
   /** A session that runs here (it has a worktree): the only ones whose pane the page may see or type into. */
   const hereId = async (value: unknown): Promise<SessionId | null> => {
@@ -79,12 +85,12 @@ export function webRoutes(ctx: WebContext): Routes {
     'GET /api/me': async ({ device, via }) => ({ status: 200, body: { ok: true, via, device: { id: device.id, name: device.name, pairedAt: device.pairedAt } } }),
 
     'GET /api/status': async () => {
-      const [claude, laptop] = await Promise.all([ready(), laptopList({ socket: ctx.laptopSocket, timeoutMs: 5_000 })]);
+      const [claude, laptop] = await Promise.all([ready(), listLaptop(5_000)]);
       return { status: 200, body: { ok: true, claude, laptop: { connected: laptop.ok } } };
     },
 
     'GET /api/sessions': async () => {
-      const [laptop, server] = await Promise.all([laptopList({ socket: ctx.laptopSocket }), serverSessions({ home: ctx.home, runner: ctx.runner, nowMs: ctx.nowMs() })]);
+      const [laptop, server] = await Promise.all([listLaptop(), serverSessions({ home: ctx.home, runner: ctx.runner, nowMs: ctx.nowMs() })]);
       if (laptop.ok) lastLaptop = { sessions: parseLaptopSessions(laptop.sessions), at: ctx.nowMs() };
       const sessions = mergeSessions({ laptop: lastLaptop?.sessions ?? null, server });
       if (laptop.ok) return { status: 200, body: { ok: true, laptop: { connected: true }, sessions } };

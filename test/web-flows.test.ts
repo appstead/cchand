@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import { serveClient } from '../src/connect.js';
 import type { Runner } from '../src/exec.js';
 import { readHandoff } from '../src/handoff.js';
+import { helloLaptop, readOrigin } from '../src/laptops.js';
 import { serverPaths } from '../src/server-paths.js';
 import { parseSessionId } from '../src/session-id.js';
 import type { ApiReply, Routes } from '../src/web.js';
@@ -14,7 +15,7 @@ import { webRoutes } from '../src/web-api.js';
 import type { Device } from '../src/web-auth.js';
 import type { Changes } from '../src/server-changes.js';
 import type { Job } from '../src/web-jobs.js';
-import { git, laptopWithSession, sessionLine, tmp } from './helpers.js';
+import { git, laptopWithSession, LINUX, MAC, serverHome, sessionLine } from './helpers.js';
 
 const parsed = parseSessionId('a674947e-59dc-49d6-9e65-d665e9ae4821');
 assert.ok(parsed);
@@ -37,8 +38,8 @@ interface Setup {
 /** A laptop with a session behind its client, and a server whose tmux is a fake that records what it is asked. */
 async function setup({ claude = signedIn, onStart = () => undefined }: { claude?: Runner; onStart?: (l: ReturnType<typeof laptopWithSession>) => void } = {}): Promise<Setup> {
   const l = laptopWithSession({ id, oldMs: OLD });
-  const home = tmp('server-home');
-  const socket = path.join(home, '.cchand', 'laptop.sock');
+  const home = serverHome();
+  const { socket } = await helloLaptop({ home, laptop: MAC, nowMs: NOW });
   const client = await serveClient({ socket, ctx: { claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, nowMs: () => NOW, host: 'droplet', cli: { node: '/n', script: '/s' } } });
   fs.mkdirSync(l.stateDir, { recursive: true });
   const tmux: string[][] = [];
@@ -49,7 +50,7 @@ async function setup({ claude = signedIn, onStart = () => undefined }: { claude?
       return { code: args[0] === 'has-session' || args[0] === 'list-sessions' ? 1 : 0, stdout: '', stderr: '' };
     },
   };
-  const routes = webRoutes({ home, runner, claudeRunner: claude, laptopSocket: socket, cli: { node: '/usr/bin/node', script: '/opt/cchand/dist/src/cli.js' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined });
+  const routes = webRoutes({ home, runner, claudeRunner: claude, cli: { node: '/usr/bin/node', script: '/opt/cchand/dist/src/cli.js' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined });
   return { l, home, routes, tmux, close: () => new Promise((resolve) => client.close(() => resolve())) };
 }
 
@@ -207,6 +208,23 @@ test('bring back: the transcript and the server\'s work reach the laptop, and th
     assert.equal(await readHandoff({ stateDir: s.l.stateDir, id }), null);
     assert.ok(!fs.existsSync(serverPaths(s.home).workOf(id)));
     assert.deepEqual(moves(s), ['handed', 'returned']);
+  } finally {
+    await s.close();
+  }
+});
+
+test('bring back: the session goes to the laptop it came from, not to the one that connected since', async () => {
+  const s = await setup();
+  try {
+    const sent = await send(s.routes);
+    assert.equal(sent.state, 'done', JSON.stringify(sent.failure));
+    assert.deepEqual((await readOrigin({ home: s.home, id }))?.name, MAC.name);
+    workOnServer({ home: s.home, cwd: String(sent.result?.['cwd']), n: 3 });
+    await helloLaptop({ home: s.home, laptop: LINUX, nowMs: NOW + 1000 }); // nothing listens behind it
+    const job = await bringBack(s.routes);
+    assert.equal(job.state, 'done', JSON.stringify(job.failure));
+    assert.equal(await readHandoff({ stateDir: s.l.stateDir, id }), null, 'the laptop it came from has it back');
+    assert.equal(await readOrigin({ home: s.home, id }), null);
   } finally {
     await s.close();
   }

@@ -4,6 +4,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { serveClient } from '../src/connect.js';
+import { helloLaptop } from '../src/laptops.js';
 import { appendEvent, eventsFile, latestEvents } from '../src/events.js';
 import type { Runner } from '../src/exec.js';
 import { serverPaths } from '../src/server-paths.js';
@@ -12,7 +13,7 @@ import { webRoutes } from '../src/web-api.js';
 import { mergeSessions, parseLaptopSessions, serverSessions, serverState, type LaptopSession, type ServerSession } from '../src/web-sessions.js';
 import type { Device } from '../src/web-auth.js';
 import { saidOf, TAIL_MESSAGES } from '../src/transcript-tail.js';
-import { laptopWithSession, sessionLine, tmp } from './helpers.js';
+import { laptopWithSession, MAC, serverHome, sessionLine, tmp } from './helpers.js';
 
 const sid = (s: string): SessionId => {
   const id = parseSessionId(s);
@@ -54,7 +55,7 @@ test('latestEvents: the last event of each session; broken lines and a missing f
 
 /** A server home with session `id` handed here: its worktree of repo `app`, its transcript written at `mtimeMs`. */
 function serverWith({ id, mtimeMs }: { id: SessionId; mtimeMs: number }): string {
-  const home = tmp('server-home');
+  const home = serverHome();
   const paths = serverPaths(home);
   fs.mkdirSync(paths.workOf(id), { recursive: true });
   fs.writeFileSync(path.join(paths.workOf(id), '.git'), `gitdir: ${home}/.cchand/repos/app/.git/worktrees/${id}\n`);
@@ -107,8 +108,8 @@ const device: Device = { id: 'd', sha256: '0'.repeat(64), name: 'test', pairedAt
 
 test('GET /api/sessions: the laptop through its client and the sessions here; without the tunnel, its last list, marked', async () => {
   const home = serverWith({ id: B, mtimeMs: OLD });
-  const socket = path.join(home, '.cchand', 'laptop.sock');
-  const routes = webRoutes({ home, runner: tmuxWith([`cchand-${B}`]), claudeRunner: tmuxWith([]), laptopSocket: socket, cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined });
+  const { socket } = await helloLaptop({ home, laptop: MAC, nowMs: NOW });
+  const routes = webRoutes({ home, runner: tmuxWith([`cchand-${B}`]), claudeRunner: tmuxWith([]), cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined });
   const call = async () => {
     const route = routes['GET /api/sessions'];
     assert.ok(route);
@@ -144,7 +145,7 @@ test('GET /api/status: Claude here is asked at most every 30 s; the laptop is co
     },
   };
   const home = tmp('server-home');
-  const routes = webRoutes({ home, runner: tmuxWith([]), claudeRunner: claude, laptopSocket: path.join(home, 'none.sock'), cli: { node: '/n', script: '/s' }, nowMs: () => now, log: () => undefined, pause: async () => undefined });
+  const routes = webRoutes({ home, runner: tmuxWith([]), claudeRunner: claude, cli: { node: '/n', script: '/s' }, nowMs: () => now, log: () => undefined, pause: async () => undefined });
   const status = async () => {
     const route = routes['GET /api/status'];
     assert.ok(route);
@@ -181,7 +182,7 @@ test('GET /api/transcript, GET /api/changes and POST /api/stop: only for a sessi
   for (let i = 0; i < TAIL_MESSAGES + 5; i++) fs.appendFileSync(t, `${JSON.stringify({ type: i % 2 ? 'assistant' : 'user', message: { content: `m${i}` } })}\n`);
   const tmux: string[][] = [];
   const runner: Runner = { run: async (_c, args) => (tmux.push([...args]), { code: 0, stdout: '', stderr: '' }) };
-  const routes = webRoutes({ home, runner, claudeRunner: tmuxWith([]), laptopSocket: path.join(home, 'none.sock'), cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined });
+  const routes = webRoutes({ home, runner, claudeRunner: tmuxWith([]), cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined });
   const call = async (key: string, { query = '', body = null }: { query?: string; body?: unknown } = {}) => {
     const route = routes[key];
     assert.ok(route, key);

@@ -2,10 +2,13 @@
 // server for the laptop's `push` and `pull`, and answer with one JSON line the laptop reads.
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { LOCAL_SOCKET, runTunnel, serveClient } from './connect.js';
+import { connectFiles, runTunnel, serveClient } from './connect.js';
 import { localRunner } from './exec.js';
 import { handoffsIn, isHost, readHandoff } from './handoff.js';
 import { pullSession, pushSession, type Failure } from './laptop.js';
+import { ensureLaptop, MAX_NAME, parseLaptopId, parseLaptopName, renameLaptop, type Laptop } from './laptop-id.js';
+import { currentLaptop, helloLaptop, recordOrigin } from './laptops.js';
+import { takeLock } from './lock.js';
 import { shellQuote, sshRemote } from './remote.js';
 import { accept, release, releaseDone } from './server.js';
 import { projectHere, recordMove } from './moves.js';
@@ -23,7 +26,6 @@ import { checkReadiness } from './readiness.js';
 import { findOnPath } from './tunnel.js';
 import { readServeSettings, type NoticeKind } from './serve-settings.js';
 import { claudeRunnerFor, webRoutes } from './web-api.js';
-import { laptopSocket } from './laptop-link.js';
 import { createPairing, PAIRING_TTL_MS } from './web-auth.js';
 import { botStatus, clearBotToken, setBotToken } from './telegram-token.js';
 
@@ -99,7 +101,9 @@ export async function push(args: readonly string[], io: Io): Promise<number> {
   const host = flags.options.get('--to');
   if (id === 'bad') return 2;
   if (typeof host !== 'string' || !isHost(host)) return (io.err('say where to: --to <ssh host>\n'), 2);
-  const r = await pushSession({ ...laptopPaths(io), home: io.home, remote: sshRemote(host), cli: io.cli, nowMs: Date.now(), id, cwd: io.cwd });
+  const paths = laptopPaths(io);
+  const laptop = await ensureLaptop({ stateDir: paths.stateDir, hostname: os.hostname() });
+  const r = await pushSession({ ...paths, home: io.home, remote: sshRemote(host), cli: io.cli, nowMs: Date.now(), id, cwd: io.cwd, laptop });
   if (!r.ok) return reportFailure(io, r);
   io.out(`Sent ${r.id} to ${host}${r.wholeHistory ? ' (with the whole history of the repository)' : ''}.\nJoin it: ${printable(r.attach)}\n`);
   if (r.hooksWithLocalPaths.length > 0) io.out(`These hooks name paths of this machine and will not find them there: ${r.hooksWithLocalPaths.join(', ')}\n`);
@@ -150,34 +154,56 @@ export async function pull(args: readonly string[], io: Io): Promise<number> {
 
 /** Opens the tunnel and answers the server until Ctrl-C. */
 export async function connect(args: readonly string[], io: Io): Promise<number> {
-  const flags = parseFlags(args, { '--to': 'value' });
+  const flags = parseFlags(args, { '--to': 'value', '--name': 'value' });
   if (typeof flags === 'string') return (io.err(`${flags}\n`), 2);
   const host = flags.options.get('--to');
-  if (flags.positional.length > 0 || typeof host !== 'string' || !isHost(host)) return (io.err('say where to: cchand connect --to <ssh host>\n'), 2);
+  const name = flags.options.get('--name');
+  if (flags.positional.length > 0 || typeof host !== 'string' || !isHost(host)) return (io.err('say where to: cchand connect --to <ssh host> [--name <this laptop\'s name>]\n'), 2);
+  if (name !== undefined && parseLaptopName(name) === null) return (io.err(`a laptop's name is 1 to ${MAX_NAME} characters, without control characters\n`), 2);
   const paths = laptopPaths(io);
-  const socket = path.join(paths.stateDir, LOCAL_SOCKET);
-  const server = await serveClient({ socket, ctx: { ...paths, home: io.home, nowMs: Date.now, host, cli: io.cli } });
-  const stopped = new Promise<void>((resolve) => {
-    process.once('SIGINT', resolve);
-    process.once('SIGTERM', resolve);
-  });
-  io.out(`The server can now ask this laptop for its sessions, and only that; every request is logged in ${path.join(paths.stateDir, 'client.log')}. Ctrl-C closes it.\n`);
-  await runTunnel({ remote: sshRemote(host), localSocket: socket, say: (line) => io.out(`${line}\n`), stopped });
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return 0;
+  const laptop = typeof name === 'string' ? await renameLaptop({ stateDir: paths.stateDir, hostname: os.hostname(), name }) : await ensureLaptop({ stateDir: paths.stateDir, hostname: os.hostname() });
+  const files = connectFiles({ stateDir: paths.stateDir, host });
+  const lock = await takeLock({ file: files.lock });
+  if (!lock.ok) return (io.err(`cchand connect --to ${host} already runs on this laptop (pid ${lock.pid})\n`), 1);
+  try {
+    const server = await serveClient({ socket: files.socket, ctx: { ...paths, home: io.home, nowMs: Date.now, host, cli: io.cli } });
+    const stopped = new Promise<void>((resolve) => {
+      process.once('SIGINT', resolve);
+      process.once('SIGTERM', resolve);
+    });
+    io.out(`The server can now ask this laptop (${laptop.name}) for its sessions, and only that; every request is logged in ${path.join(paths.stateDir, 'client.log')}. Ctrl-C closes it.\n`);
+    await runTunnel({ remote: sshRemote(host), laptop, localSocket: files.socket, say: (line) => io.out(`${line}\n`), stopped });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    return 0;
+  } finally {
+    await lock.release();
+  }
 }
 
 const realPause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 const answer = (io: Io, value: object, ok: boolean): number => (io.out(`${JSON.stringify(value)}\n`), ok ? 0 : 1);
 
+/** `--from <laptop id> --name <its name>`: both or neither (a laptop's cchand from before laptops had ids). */
+function laptopFlags(flags: Flags): { laptop: Laptop | null } | 'bad' {
+  const from = flags.options.get('--from');
+  const name = flags.options.get('--name');
+  if (from === undefined && name === undefined) return { laptop: null };
+  const id = parseLaptopId(from);
+  const checked = parseLaptopName(name);
+  return id === null || checked === null ? 'bad' : { laptop: { id, name: checked } };
+}
+
 export async function acceptCommand(args: readonly string[], io: Io): Promise<number> {
-  const flags = parseFlags(args, {});
-  if (typeof flags === 'string') return (io.err(`${flags}\n`), 2);
+  const flags = parseFlags(args, { '--from': 'value', '--name': 'value' });
+  if (typeof flags === 'string') return answer(io, { ok: false, reason: 'bad_request', message: flags }, false);
   const id = sessionArg(flags, io, { required: true });
   if (id === 'bad' || id === null) return 2;
+  const from = laptopFlags(flags);
+  if (from === 'bad') return answer(io, { ok: false, reason: 'bad_laptop', message: `the laptop is named by its id and a name of 1 to ${MAX_NAME} characters` }, false);
   const r = await accept({ home: io.home, id, cli: io.cli, runner: localRunner });
   if (!r.ok) return answer(io, r, false);
+  if (from.laptop !== null) await recordOrigin({ home: io.home, id, laptop: from.laptop, nowMs: Date.now() });
   const trust = await acceptTrust({ runner: localRunner, id, worktree: serverPaths(io.home).workOf(id), repo: r.repo, pause: realPause });
   await recordMove({ home: io.home, id, kind: 'handed', nowMs: Date.now(), project: await projectHere({ home: io.home, id }) });
   return answer(io, { ...r, trust }, true);
@@ -199,6 +225,19 @@ export async function releaseCommand(args: readonly string[], io: Io): Promise<n
   return answer(io, r, r.ok);
 }
 
+/** `cchand laptop hello --id <id> --name <name>`: a laptop's `connect` says who it is before it opens its tunnel. */
+export async function laptopCommand(args: readonly string[], io: Io): Promise<number> {
+  const [sub, ...rest] = args;
+  if (sub !== 'hello') return answer(io, { ok: false, reason: 'bad_request', message: 'cchand laptop hello --id <laptop id> --name <name>' }, false);
+  const flags = parseFlags(rest, { '--id': 'value', '--name': 'value' });
+  if (typeof flags === 'string') return answer(io, { ok: false, reason: 'bad_request', message: flags }, false);
+  const id = parseLaptopId(flags.options.get('--id'));
+  const name = parseLaptopName(flags.options.get('--name'));
+  if (flags.positional.length > 0 || id === null || name === null) return answer(io, { ok: false, reason: 'bad_laptop', message: `the laptop is named by its id and a name of 1 to ${MAX_NAME} characters` }, false);
+  const { socket } = await helloLaptop({ home: io.home, laptop: { id, name }, nowMs: Date.now() });
+  return answer(io, { ok: true, socket }, true);
+}
+
 export const DEFAULT_PORT = 7433;
 
 /**
@@ -214,6 +253,12 @@ export function isPrivateListen(address: string): boolean {
 
 const stateOf = (io: Io): string => path.join(io.home, '.cchand');
 
+/** Whether the tunnel of the laptop connected last is up. */
+async function laptopUp(home: string): Promise<boolean> {
+  const laptop = await currentLaptop({ home });
+  return laptop !== null && (await listening(serverPaths(home).laptopSocket(laptop.id)));
+}
+
 const codeLine = (code: string): string => `Pairing code: ${code} (one browser, within ${PAIRING_TTL_MS / 60_000} minutes)\n`;
 
 /** Runs the web UI until Ctrl-C, and prints a pairing code for the first browser. */
@@ -226,7 +271,7 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
   if (flags.positional.length > 0 || typeof listen !== 'string' || !isPrivateListen(listen)) return (io.err('--listen takes 127.0.0.1, ::1 or a Tailscale address; the UI never listens publicly\n'), 2);
   if (!(port >= 1 && port <= 65535)) return (io.err('--port takes a number from 1 to 65535\n'), 2);
   const stateDir = stateOf(io);
-  const routes = webRoutes({ home: io.home, runner: localRunner, claudeRunner: claudeRunnerFor(io.home), laptopSocket: laptopSocket(stateDir), cli: io.cli, nowMs: Date.now, log: (line) => io.err(`${line}\n`), pause: realPause });
+  const routes = webRoutes({ home: io.home, runner: localRunner, claudeRunner: claudeRunnerFor(io.home), cli: io.cli, nowMs: Date.now, log: (line) => io.err(`${line}\n`), pause: realPause });
   const shown = listen.includes(':') ? `[${listen}]` : listen;
   const log = (line: string): void => io.err(`${line}\n`);
   const bot = new BotControl({ stateDir, nowMs: Date.now, log });
@@ -255,7 +300,7 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
   await notifier.start();
   const watches = [
     new Watch({ probe: async () => (await checkReadiness({ runner: claudeRunnerFor(io.home), nowMs: Date.now() })).login.state, everyMs: 10 * 60_000, onChange: (c) => tell(loginNotice(c)), log }),
-    new Watch({ probe: () => listening(laptopSocket(stateDir)), everyMs: 30_000, settle: 2, onChange: (c) => tell(laptopNotice(c)), log }),
+    new Watch({ probe: () => laptopUp(io.home), everyMs: 30_000, settle: 2, onChange: (c) => tell(laptopNotice(c)), log }),
   ];
   for (const w of watches) w.start();
   io.out(`cchand UI: http://${shown}:${port}\n`);

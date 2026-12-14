@@ -153,5 +153,3 @@ export async function returnSession({ socket, id, dir }: { socket: string; id: S
   const fork = forkId === null || forkId === undefined ? null : parseSessionId(forkId);
   return { ok: true, outcome, forkId: fork, branch: branch === null ? null : branch.slice(0, 255), writtenHereAfterHandoff: writtenHereAfterHandoff === true };
 }
-
-export const laptopSocket = (stateDir: string): string => path.join(stateDir, 'laptop.sock');

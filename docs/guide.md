@@ -199,7 +199,10 @@ The server can see the laptop's sessions only while the laptop is connected. In 
 cchand connect --to myserver
 ```
 
-It prints `connected to myserver` and keeps running; leave it open. Ctrl-C disconnects.
+It prints `connected to myserver as <name>` and keeps running; leave it open. Ctrl-C disconnects. The laptop is shown
+by its host name; give it another with `--name "work mac"` (kept for next time). Several laptops can connect to one
+server: each has its own tunnel there, and a session sent from one goes back to that one. A second `connect` to the same
+server from the same laptop is refused while the first runs.
 
 What the server can do through it is narrow: list your sessions, take the one you send, give one back — nothing else
 (it cannot read other files or run commands on the laptop). Every request it makes is written to

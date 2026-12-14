@@ -8,6 +8,7 @@ import type { Runner } from './exec.js';
 import { Git } from './git.js';
 import { sha256File } from './hash.js';
 import { cchandCommand, cchandHooks, isCchandGroup } from './hook.js';
+import { clearOrigin } from './laptops.js';
 import { serverPaths } from './server-paths.js';
 import type { SessionId } from './session-id.js';
 import { findSession, isActive } from './sessions.js';
@@ -142,7 +143,7 @@ export async function release({ home, id, runner, nowMs }: { home: string; id: S
   return { ok: true };
 }
 
-/** Once the laptop has the session: its checkout, branch and packed copy go; the transcript stays, as history. */
+/** Once the laptop has the session: its checkout, branch, packed copy and origin go; the transcript stays, as history. */
 export async function releaseDone({ home, id }: { home: string; id: SessionId }): Promise<ReleaseResult> {
   const paths = serverPaths(home);
   const work = paths.workOf(id);
@@ -155,5 +156,6 @@ export async function releaseDone({ home, id }: { home: string; id: SessionId })
     await git.out(['branch', '--quiet', '-D', branchOf(id)]);
   }
   await fs.promises.rm(paths.outgoing(id), { recursive: true, force: true });
+  await clearOrigin({ home, id });
   return { ok: true };
 }
