@@ -46,8 +46,8 @@ dashboard, then allow its program to run. It adds two pages:
   other laptops, with Send, Bring back, Move to laptop and Take here, each shown step by step. A session on a server
   opens with its transcript, Claude's pane and a reply box.
 - **Servers**: the servers this laptop talks to (add one by its ssh host, or from Claudestrator's machines), how each
-  link is, Claude's sign-in there, and a switch that keeps this laptop reachable from the phone while Claudestrator is
-  open.
+  link is, Claude's sign-in there, its Telegram bot (token, pairing, what it tells you) and the Mini App's tunnel, and
+  a switch that keeps this laptop reachable from the phone while Claudestrator is open.
 
 The server needs what parts 2 and 3 of the [guide](docs/guide.md) set up: cchand, tmux and Claude Code. The plugin
 does the rest itself: it starts `cchand serve` on the server when it is not running (`cchand serve --ensure`), and
