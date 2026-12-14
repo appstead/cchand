@@ -14,6 +14,8 @@ import { bundleFor, parkArrived, parkRunning, taken, unpark } from './parked.js'
 import { parkedIds, pruneMoves, readParked } from './parked-records.js';
 import { OWNER_API, prepareOwner, publishOwner, withdrawOwner } from './owner.js';
 import { cchandVersion } from './version.js';
+import { ensureServe, serveLog, UI_SESSION } from './serve-ensure.js';
+import { cchandCommand } from './hook.js';
 import { shellQuote, sshRemote } from './remote.js';
 import { accept, release, releaseDone } from './server.js';
 import { projectHere, recordMove } from './moves.js';
@@ -382,14 +384,23 @@ const codeLine = (code: string): string => `Pairing code: ${code} (one browser, 
 
 /** Runs the web UI until Ctrl-C, and prints a pairing code for the first browser. */
 export async function serve(args: readonly string[], io: Io): Promise<number> {
-  const flags = parseFlags(args, { '--listen': 'value', '--port': 'value' });
+  const flags = parseFlags(args, { '--listen': 'value', '--port': 'value', '--ensure': 'flag', '--print': 'flag' });
   if (typeof flags === 'string') return (io.err(`${flags}\n`), 2);
+  if (flags.options.has('--print') && !flags.options.has('--ensure')) return (io.err('--print goes with --ensure\n'), 2);
   const listen = flags.options.get('--listen') ?? '127.0.0.1';
   const portText = flags.options.get('--port') ?? String(DEFAULT_PORT);
   const port = typeof portText === 'string' && /^\d{1,5}$/.test(portText) ? Number(portText) : NaN;
   if (flags.positional.length > 0 || typeof listen !== 'string' || !isPrivateListen(listen)) return (io.err('--listen takes 127.0.0.1, ::1 or a Tailscale address; the UI never listens publicly\n'), 2);
   if (!(port >= 1 && port <= 65535)) return (io.err('--port takes a number from 1 to 65535\n'), 2);
   const stateDir = stateOf(io);
+  if (flags.options.has('--ensure')) {
+    const passed = [...(flags.options.has('--listen') ? ['--listen', listen] : []), ...(flags.options.has('--port') ? ['--port', String(port)] : [])];
+    const command = `${cchandCommand(io.cli)} serve ${passed.map(shellQuote).join(' ')} >> ${shellQuote(serveLog(stateDir))} 2>&1`;
+    const r = await ensureServe({ stateDir, runner: localRunner, command, nowMs: Date.now, pause: realPause });
+    if (!r.ok) return answer(io, r, false);
+    if (flags.options.has('--print')) return (io.out(`${JSON.stringify(r.owner)}\n`), 0);
+    return (io.out(`cchand serve ${r.started ? 'started' : 'runs'} (pid ${r.owner.pid}), in tmux: tmux attach -t ${UI_SESSION}\n`), 0);
+  }
   const routes = webRoutes({ home: io.home, runner: localRunner, claudeRunner: claudeRunnerFor(io.home), cli: io.cli, nowMs: Date.now, log: (line) => io.err(`${line}\n`), pause: realPause });
   const shown = listen.includes(':') ? `[${listen}]` : listen;
   const log = (line: string): void => io.err(`${line}\n`);

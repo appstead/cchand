@@ -3,6 +3,7 @@
 // cannot open a Unix socket, so no cookie, Origin or Host is asked there: the token alone says who it is.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as path from 'node:path';
 import { writeAtomic } from './atomic.js';
 import { listening } from './watch.js';
@@ -53,4 +54,37 @@ export function bearerMatches({ header, token }: { header: string | undefined; t
   const given = Buffer.from(m[1]);
   const wanted = Buffer.from(token);
   return given.length === wanted.length && timingSafeEqual(given, wanted);
+}
+
+/** `owner.json` as `serve` writes it; null for anything else. */
+export function parseOwner(value: unknown): Owner | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const v: Record<string, unknown> = { ...value };
+  const { socket, token, api, version, pid } = v;
+  if (typeof socket !== 'string' || !path.isAbsolute(socket) || typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
+  if (typeof api !== 'number' || !Number.isSafeInteger(api) || typeof version !== 'string' || version.length > 64) return null;
+  if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) return null;
+  return { socket, token, api, version, pid };
+}
+
+export async function readOwner({ stateDir }: { stateDir: string }): Promise<Owner | null> {
+  try {
+    return parseOwner(JSON.parse(await fs.promises.readFile(ownerFiles(stateDir).file, 'utf8')));
+  } catch {
+    // Missing, half-written by another process, or not JSON: no serve to talk to.
+    return null;
+  }
+}
+
+/** Whether the serve `owner` names answers on its socket with its token. */
+export function ownerAnswers({ owner, timeoutMs = 2_000 }: { owner: Owner; timeoutMs?: number }): Promise<boolean> {
+  return new Promise((resolve) => {
+    const req = http.request({ socketPath: owner.socket, path: '/api/me', headers: { authorization: `Bearer ${owner.token}` }, timeout: timeoutMs }, (res) => {
+      res.resume();
+      resolve(res.statusCode === 200);
+    });
+    req.once('timeout', () => req.destroy());
+    req.once('error', () => resolve(false));
+    req.end();
+  });
 }

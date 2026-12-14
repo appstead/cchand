@@ -143,8 +143,13 @@ address), never on a public address: you reach it over ssh.
 Start it in tmux, so it keeps running after you log out:
 
 ```sh
-ssh myserver "tmux new-session -d -s cchand-ui 'cchand serve >> ~/.cchand/serve.log 2>&1'"
+ssh myserver 'cchand serve --ensure'
 ```
+
+It starts `cchand serve` in the tmux session `cchand-ui`, its output going to `~/.cchand/serve.log`, unless one runs
+already; run it as often as you like. (The Claudestrator plugin does this itself; `--print` makes it print what the
+plugin reads.) By hand it is the same as
+`tmux new-session -d -s cchand-ui 'cchand serve >> ~/.cchand/serve.log 2>&1'`.
 
 Then make a pairing code for your browser:
 
@@ -161,10 +166,12 @@ Options of `cchand serve`:
 |--------|---------|---------|
 | `--port <n>` | `7433` | the port on the server |
 | `--listen <address>` | `127.0.0.1` | `127.0.0.1`, `::1`, or the server's Tailscale address (`100.x.y.z`); nothing else is accepted |
+| `--ensure` | | start it in tmux unless it runs, and return (the options above go to the serve it starts) |
+| `--print` | | with `--ensure`: print `~/.cchand/owner.json` as one JSON line |
 
 **Check:** `ssh myserver 'tail -5 ~/.cchand/serve.log'` shows `cchand UI: http://127.0.0.1:7433`.
 
-After a reboot of the server, run the `tmux new-session …` line again.
+After a reboot of the server, run `cchand serve --ensure` again.
 
 Besides the page, `serve` listens on a Unix socket, `~/.cchand/owner.sock`, for tools of the server's own user. It asks
 for a token made new each time `serve` starts and written, with the socket's path, to `~/.cchand/owner.json` (only you
@@ -414,6 +421,7 @@ On the server:
 | Command | Does |
 |---------|------|
 | `cchand serve [--port n] [--listen address]` | the web UI (part 4) |
+| `cchand serve --ensure` | the same in tmux, unless it runs already |
 | `cchand pair` | a new pairing code for a browser |
 | `cchand telegram` | whether a bot token is stored |
 | `cchand telegram token` | stores a bot token (typed or piped, never an argument) |
