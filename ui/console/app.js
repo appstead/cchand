@@ -1,11 +1,16 @@
 // The plugin's page: Sessions or Servers (Claudestrator says which), and a session on a server (`#/session/<s>/<id>`).
-// The list is read again every 5 s while the page is seen; a session's pane every 2 s while Claude asks, else 5 s.
+// The list is read again every 5 s while the page is seen; a session's pane every 2 s while Claude asks, else 5 s;
+// Servers every 2 s while a link is connecting, unless a field of it is being typed in.
 import { el } from '../lib/dom.js';
 import { loadServers, serversPage } from './servers.js';
 import { sessionPage } from './session.js';
 import { sessionsPage } from './sessions.js';
 
 const LIST_EVERY = 5000;
+const CONNECTING_EVERY = 2000;
+
+/** Whether the user is in one of the page's fields: drawing it again would take away what they type. */
+const typing = (doc) => doc.activeElement !== null && ['INPUT', 'SELECT', 'TEXTAREA'].includes(doc.activeElement.tagName);
 
 function route(hash) {
   const m = /^#\/session\/([^/]+)\/([0-9a-f-]{36})$/.exec(hash);
@@ -13,7 +18,7 @@ function route(hash) {
 }
 
 /** Draws the page into `root` and keeps it fresh; `stop` ends the refreshes. */
-export function startConsole({ root, call, page, openUrl, win = window, wait = 1000 }) {
+export function startConsole({ root, call, page, openUrl, win = window, wait = 1000, connectingEvery = CONNECTING_EVERY }) {
   let timer = null;
   let stopped = false;
   const banner = el('div', { class: 'alerts', role: 'status' });
@@ -69,8 +74,10 @@ export function startConsole({ root, call, page, openUrl, win = window, wait = 1
     if (page === 'servers') {
       const extra = await loadServers(app);
       main.replaceChildren(...serversPage(app, extra));
-      // Not drawn again on a timer: that would take away what is being typed in its forms.
-      return later(null);
+      // Drawn again only to follow a link coming up: on a timer it would take away what is being typed in its forms.
+      const waits = app.servers.some((s) => s.state === 'connecting');
+      const again = () => (typing(win.document) ? later(connectingEvery, again) : draw());
+      return later(waits ? connectingEvery : null, again);
     }
     // A dialog open stays as it is; the list under it waits.
     if (win.document.querySelector('.backdrop') === null) main.replaceChildren(...sessionsPage(app));

@@ -9,7 +9,7 @@ GlobalRegistrator.register({ url: 'http://127.0.0.1:4000/?token=t0ken-abcdefghij
 type Reply = { status: number; json: any };
 type Call = (method: string, path: string, body?: unknown) => Promise<Reply>;
 interface Console {
-  startConsole(args: { root: HTMLElement; call: Call; page: string; openUrl: (url: string) => void; wait?: number }): { first: Promise<void>; stop: () => void };
+  startConsole(args: { root: HTMLElement; call: Call; page: string; openUrl: (url: string) => void; wait?: number; connectingEvery?: number }): { first: Promise<void>; stop: () => void };
 }
 interface Host {
   takeToken(): { token: string; page: string; embedded: boolean };
@@ -84,7 +84,7 @@ async function shown(routes: Record<string, (body: any) => object | [number, obj
   document.body.append(root);
   const f = fake({ ...base, ...routes });
   const opened: string[] = [];
-  const c = startConsole({ root, call: f.call, page, openUrl: (u) => opened.push(u), wait: 0 });
+  const c = startConsole({ root, call: f.call, page, openUrl: (u) => opened.push(u), wait: 0, connectingEvery: 10 });
   await c.first;
   return { ...f, root, opened, stop: c.stop };
 }
@@ -309,6 +309,39 @@ test('servers: a server whose cchand answers neither bot nor tunnel shows no box
     assert.ok(s.asked.some((a) => a.key === 'GET /api/servers/oracle/telegram'));
     assert.equal(s.root.querySelector('details.bot'), null);
     assert.match(text(s.root.querySelector('[data-server="oracle"]')), /Claude: signed in/);
+  } finally {
+    s.stop();
+  }
+});
+
+test('servers: a link coming up is followed until it is ready, but not while a field is typed in; a ready page stays as it is', async () => {
+  let state = 'connecting';
+  const servers = () => ({ ok: true, servers: [{ ...SERVERS.servers[0], state }], suggested: [] });
+  const s = await shown(
+    {
+      'GET /api/servers': servers,
+      'GET /api/servers/oracle/status': () => ({ ok: true, claude: { claude: '2.1', ready: true, login: { state: 'signed-in' } }, laptops: [] }),
+      'GET /api/checkouts': () => ({ ok: true, checkouts: [] }),
+      'GET /api/client-log': () => ({ ok: true, entries: [] }),
+    },
+    { page: 'servers' },
+  );
+  try {
+    const reads = () => s.asked.filter((a) => a.key === 'GET /api/servers').length;
+    await until(() => reads() >= 3, 'read again while connecting');
+    const name = s.root.querySelector<HTMLInputElement>('input[aria-label="ssh host"]')!;
+    name.focus();
+    name.value = 'me@new';
+    const typed = reads();
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(reads(), typed, 'not while typing');
+    assert.equal(s.root.querySelector<HTMLInputElement>('input[aria-label="ssh host"]')?.value, 'me@new');
+    name.blur();
+    state = 'ready';
+    await until(() => /connected · cchand/.test(text(s.root.querySelector('[data-server="oracle"]'))), 'ready');
+    const settled = reads();
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(reads(), settled, 'a ready page is not drawn again');
   } finally {
     s.stop();
   }
