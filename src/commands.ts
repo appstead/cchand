@@ -39,6 +39,7 @@ import { readServeSettings, type NoticeKind } from './serve-settings.js';
 import { claudeRunnerFor, webRoutes } from './web-api.js';
 import { createPairing, PAIRING_TTL_MS } from './web-auth.js';
 import { Jobs } from './web-jobs.js';
+import { PhoneLinks, PLUGIN_HOLDER } from './phone-links.js';
 import { botStatus, clearBotToken, setBotToken } from './telegram-token.js';
 
 export interface Io {
@@ -217,8 +218,11 @@ export async function connect(args: readonly string[], io: Io): Promise<number> 
   const paths = laptopPaths(io);
   const laptop = typeof name === 'string' ? await renameLaptop({ stateDir: paths.stateDir, hostname: os.hostname(), name }) : await ensureLaptop({ stateDir: paths.stateDir, hostname: os.hostname() });
   const files = connectFiles({ stateDir: paths.stateDir, host });
-  const lock = await takeLock({ file: files.lock });
-  if (!lock.ok) return (io.err(`cchand connect --to ${host} already runs on this laptop (pid ${lock.pid})\n`), 1);
+  const lock = await takeLock({ file: files.lock, holder: 'connect' });
+  if (!lock.ok) {
+    const by = lock.holder === PLUGIN_HOLDER ? 'Claudestrator keeps this laptop reachable from the phone through' : 'cchand connect already runs to';
+    return (io.err(`${by} ${host} (pid ${lock.pid})\n`), 1);
+  }
   try {
     const server = await serveClient({ socket: files.socket, ctx: { ...paths, home: io.home, nowMs: Date.now, host, cli: io.cli } });
     const stopped = new Promise<void>((resolve) => {
@@ -484,12 +488,16 @@ async function embed(io: Io): Promise<number> {
   if (process.platform === 'win32') return (io.err('cchand needs macOS or Linux\n'), 1);
   const paths = laptopPaths(io);
   const { stateDir } = paths;
-  const laptop = await ensureLaptop({ stateDir, hostname: os.hostname() });
+  let laptop = await ensureLaptop({ stateDir, hostname: os.hostname() });
   const log = (line: string): void => io.err(`${line}\n`);
   const links = new Links((host) => new HostLink({ host, stateDir, log }));
-  links.sync(await knownServers({ stateDir }));
+  const known = await knownServers({ stateDir });
+  links.sync(known);
+  const phone = new PhoneLinks({ ctx: { ...paths, home: io.home, nowMs: Date.now, cli: io.cli }, laptop: () => laptop, remoteOf: sshRemote, log });
+  await phone.sync(known.filter((s) => s.reachableForPhone));
+  const rename = async (name: string): Promise<Laptop> => (laptop = await renameLaptop({ stateDir, hostname: os.hostname(), name }));
   const jobs = new Jobs({ nowMs: Date.now, log });
-  const routes = embedRoutes({ ...paths, home: io.home, laptop, version: await cchandVersion(), links, jobs, cli: io.cli, remoteOf: sshRemote, nowMs: Date.now });
+  const routes = embedRoutes({ ...paths, home: io.home, me: () => laptop, rename, phone, version: await cchandVersion(), links, jobs, cli: io.cli, remoteOf: sshRemote, nowMs: Date.now });
   const server = await serveEmbed({ routes, fallback: proxyToServers({ links }), log });
   // Listened for before the line goes out: the editor may stop it as soon as it reads it.
   const stopped = new Promise<void>((resolve) => {
@@ -502,7 +510,7 @@ async function embed(io: Io): Promise<number> {
   io.out(`${JSON.stringify({ port: server.port, token: server.token })}\n`);
   await stopped;
   process.stdin.destroy();
-  await Promise.all([server.close(), links.stopAll()]);
+  await Promise.all([server.close(), links.stopAll(), phone.stopAll()]);
   return 0;
 }
 

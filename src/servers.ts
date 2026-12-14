@@ -2,6 +2,7 @@
 // session of this laptop is on, so that one away is never out of the list.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { writeAtomic } from './atomic.js';
 import { allHandoffs, isHost } from './handoff.js';
 
 export interface Server {
@@ -33,6 +34,19 @@ export async function readServers({ stateDir }: { stateDir: string }): Promise<S
     return [];
   }
   return Array.isArray(parsed) ? parsed.flatMap((v) => parseServer(v) ?? []) : [];
+}
+
+async function writeServers({ stateDir, servers }: { stateDir: string; servers: readonly Server[] }): Promise<void> {
+  await fs.promises.mkdir(stateDir, { recursive: true, mode: 0o700 });
+  await writeAtomic({ target: serversFile(stateDir), data: `${JSON.stringify(servers, null, 2)}\n`, mode: 0o600 });
+}
+
+/** Turns the phone's tunnel to a server on or off; a server only in the list for a session away is added. */
+export async function setReachableForPhone({ stateDir, server, on }: { stateDir: string; server: Server; on: boolean }): Promise<void> {
+  const added = await readServers({ stateDir });
+  const found = added.some((s) => s.name === server.name);
+  const servers = found ? added.map((s) => (s.name === server.name ? { ...s, reachableForPhone: on } : s)) : [...added, { ...server, reachableForPhone: on }];
+  await writeServers({ stateDir, servers });
 }
 
 /** The servers added, then each host a session went to that is not one of them, by its ssh host. */

@@ -5,10 +5,12 @@ import type { EmbedFallback, EmbedReply, EmbedRoutes } from './embed.js';
 import { localRows, mergeServers, parseServerList, type ServerView } from './embed-sessions.js';
 import { readHandoff } from './handoff.js';
 import type { ServerLinks } from './host-link.js';
-import { parseLaptopId, type Laptop } from './laptop-id.js';
+import { readClientLog } from './connect.js';
+import { MAX_NAME, parseLaptopId, parseLaptopName, type Laptop } from './laptop-id.js';
+import type { PhoneTunnels } from './phone-links.js';
 import { checkSend, laptopNamed, pullSession, pushSession, serverLaptops, PULL_STEPS, PUSH_STEPS, type Failure, type SendCheckItem } from './laptop.js';
 import type { Remote } from './remote.js';
-import { knownServers, type Server } from './servers.js';
+import { knownServers, setReachableForPhone, type Server } from './servers.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 import { takeSession, TAKE_STEPS } from './take.js';
 import type { Job, JobFailure, Jobs, JobWork } from './web-jobs.js';
@@ -17,7 +19,10 @@ export interface EmbedContext {
   claudeDir: string;
   stateDir: string;
   home: string;
-  laptop: Laptop;
+  /** This laptop, as `laptop.json` has it now; `rename` writes a new name there. */
+  me: () => Laptop;
+  rename: (name: string) => Promise<Laptop>;
+  phone: PhoneTunnels;
   version: string;
   links: ServerLinks;
   jobs: Jobs;
@@ -38,7 +43,7 @@ function jobFailure(f: Failure): { ok: false } & JobFailure {
 }
 
 export function embedRoutes(ctx: EmbedContext): EmbedRoutes {
-  const { stateDir, laptop, links, jobs } = ctx;
+  const { stateDir, links, jobs, phone } = ctx;
   /** Each server's list as last read, shown while it cannot be reached. */
   const lastListed = new Map<string, { list: NonNullable<ServerView['list']>; at: number }>();
 
@@ -87,17 +92,40 @@ export function embedRoutes(ctx: EmbedContext): EmbedRoutes {
   }
 
   return {
-    'GET /api/me': async () => ({ status: 200, body: { ok: true, laptop, version: ctx.version } }),
+    'GET /api/me': async () => ({ status: 200, body: { ok: true, laptop: ctx.me(), version: ctx.version } }),
+
+    /** Renames this laptop; its tunnels say hello again, so the servers show the new name. */
+    'POST /api/me/name': async ({ body }) => {
+      const name = parseLaptopName(field(body, 'name'));
+      if (name === null) return refuse(400, 'bad_name', `a laptop's name is 1 to ${MAX_NAME} characters, without control characters`);
+      const laptop = await ctx.rename(name);
+      await phone.reconnect();
+      return { status: 200, body: { ok: true, laptop } };
+    },
+
+    /** Turns this laptop's tunnel to a server on or off while the plugin is open. */
+    'POST /api/servers/phone': async ({ body }) => {
+      const server = await serverNamed(field(body, 'server'));
+      const on = field(body, 'on');
+      if (server === null || typeof on !== 'boolean') return refuse(400, 'bad_request', 'name a server in the list, and on: true or false');
+      await setReachableForPhone({ stateDir, server, on });
+      await phone.sync((await servers()).filter((s) => s.reachableForPhone));
+      return { status: 200, body: { ok: true, phone: phone.state(server.name) } };
+    },
+
+    /** What the servers asked of this laptop: the last lines of `client.log`, which holds no contents. */
+    'GET /api/client-log': async () => ({ status: 200, body: { ok: true, entries: await readClientLog({ stateDir, max: 50 }) } }),
 
     // The list is read again on each call: a server added in another window, or a session sent from a terminal, shows.
     'GET /api/servers': async () => {
       const all = await servers();
-      return { status: 200, body: { ok: true, servers: all.map((s) => ({ ...s, ...(links.get(s.name)?.state() ?? { state: 'connecting' }) })) } };
+      return { status: 200, body: { ok: true, servers: all.map((s) => ({ ...s, ...(links.get(s.name)?.state() ?? { state: 'connecting' }), phone: phone.state(s.name) })) } };
     },
 
     'GET /api/sessions': async () => {
       const [local, views] = await Promise.all([localRows({ claudeDir: ctx.claudeDir, stateDir, nowMs: ctx.nowMs() }), servers().then((all) => Promise.all(all.map(viewOf)))]);
-      return { status: 200, body: { ok: true, me: laptop, laptop: local, ...mergeServers({ me: laptop, servers: views }) } };
+      const me = ctx.me();
+      return { status: 200, body: { ok: true, me, laptop: local, ...mergeServers({ me, servers: views }) } };
     },
 
     /** What a send would meet, nothing sent: the session here, its code and settings, and the server. */
@@ -135,7 +163,7 @@ export function embedRoutes(ctx: EmbedContext): EmbedRoutes {
             if (!found.ok) return jobFailure(found);
             forLaptop = found.laptop;
           }
-          const r = await pushSession({ claudeDir: ctx.claudeDir, stateDir, home: ctx.home, remote, cli: ctx.cli, nowMs: ctx.nowMs(), id, cwd: '', laptop, forLaptop, fork, onStep: step });
+          const r = await pushSession({ claudeDir: ctx.claudeDir, stateDir, home: ctx.home, remote, cli: ctx.cli, nowMs: ctx.nowMs(), id, cwd: '', laptop: ctx.me(), forLaptop, fork, onStep: step });
           if (!r.ok) return jobFailure(r);
           const { ok: _ok, ...result } = r;
           return { ok: true, result: { ...result, server: server.name, ...(forLaptop !== null && { for: forLaptop }) } };
@@ -176,7 +204,7 @@ export function embedRoutes(ctx: EmbedContext): EmbedRoutes {
         steps: TAKE_STEPS,
         work: async (step) => {
           const dir = typeof into === 'string' && into !== '' ? into : null;
-          const r = await takeSession({ claudeDir: ctx.claudeDir, stateDir, remote: ctx.remoteOf(server.ssh), id, laptop, into: dir, anyway: field(body, 'anyway') === true, onStep: step });
+          const r = await takeSession({ claudeDir: ctx.claudeDir, stateDir, remote: ctx.remoteOf(server.ssh), id, laptop: ctx.me(), into: dir, anyway: field(body, 'anyway') === true, onStep: step });
           if (!r.ok) return { ...jobFailure(r), ...(r.candidates !== undefined && { candidates: r.candidates }) };
           const { ok: _ok, ...result } = r;
           return { ok: true, result: { ...result, server: server.name } };

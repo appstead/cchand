@@ -12,6 +12,7 @@ import type { LinkReply, LinkState, ServerLink, ServerLinks } from '../src/host-
 import { parseLaptopId, type Laptop } from '../src/laptop-id.js';
 import { helloLaptop } from '../src/laptops.js';
 import { checkSend, PULL_STEPS, PUSH_STEPS } from '../src/laptop.js';
+import type { PhoneTunnels } from '../src/phone-links.js';
 import { serverPaths } from '../src/server-paths.js';
 import { serversFile } from '../src/servers.js';
 import { parseSessionId, type SessionId } from '../src/session-id.js';
@@ -171,8 +172,10 @@ function linksOf(byName: Record<string, ServerLink>): ServerLinks {
   return { sync: () => undefined, get: (name) => byName[name] };
 }
 
-function context({ laptop, claudeDir, stateDir, home, links, remoteOf }: Pick<EmbedContext, 'laptop' | 'claudeDir' | 'stateDir' | 'home' | 'links' | 'remoteOf'>): EmbedContext {
-  return { laptop, claudeDir, stateDir, home, links, remoteOf, version: '0.9.0', jobs: new Jobs({ nowMs: Date.now, log: () => undefined }), cli: { node: process.execPath, script: CLI_SCRIPT }, nowMs: () => NOW };
+const NO_PHONE: PhoneTunnels = { state: () => ({ state: 'off' }), sync: async () => undefined, reconnect: async () => undefined };
+
+function context({ laptop, claudeDir, stateDir, home, links, remoteOf }: Pick<EmbedContext, 'claudeDir' | 'stateDir' | 'home' | 'links' | 'remoteOf'> & { laptop: Laptop }): EmbedContext {
+  return { me: () => laptop, rename: async () => assert.fail('not renamed'), phone: NO_PHONE, claudeDir, stateDir, home, links, remoteOf, version: '0.9.0', jobs: new Jobs({ nowMs: Date.now, log: () => undefined }), cli: { node: process.execPath, script: CLI_SCRIPT }, nowMs: () => NOW };
 }
 
 async function ask(routes: ReturnType<typeof embedRoutes>, key: string, body: unknown = null, query = ''): Promise<EmbedReply> {

@@ -21,6 +21,45 @@ export function connectFiles({ stateDir, host }: { stateDir: string; host: strin
   return { socket: path.join(stateDir, 'connect', `${key}.sock`), lock: path.join(stateDir, 'connect', `${key}.lock`) };
 }
 
+/** One line of `client.log` as the page shows it: when, which method, and how it ended; nothing else is read. */
+export interface ClientLogEntry {
+  at: string;
+  method: string;
+  status: number;
+  reason?: string;
+}
+
+/** The last `max` lines of the log, from its last 64 KiB: it grows by a line a request and is never rotated. */
+export async function readClientLog({ stateDir, max }: { stateDir: string; max: number }): Promise<ClientLogEntry[]> {
+  let text: string;
+  try {
+    const file = await fs.promises.open(path.join(stateDir, LOG), 'r');
+    try {
+      const { size } = await file.stat();
+      const length = Math.min(size, 64 * 1024);
+      const buf = Buffer.alloc(length);
+      await file.read(buf, 0, length, size - length);
+      text = buf.toString('utf8');
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return [];
+  }
+  return text.split('\n').flatMap((line): ClientLogEntry[] => {
+    let v: unknown;
+    try {
+      v = JSON.parse(line);
+    } catch {
+      return [];
+    }
+    if (typeof v !== 'object' || v === null) return [];
+    const { at, method, status, reason } = v as Record<string, unknown>;
+    if (typeof at !== 'string' || typeof method !== 'string' || typeof status !== 'number') return [];
+    return [{ at: at.slice(0, 40), method: method.slice(0, 40), status, ...(typeof reason === 'string' && { reason: reason.slice(0, 40) }) }];
+  }).slice(-max);
+}
+
 async function logLine({ stateDir, entry }: { stateDir: string; entry: Record<string, unknown> }): Promise<void> {
   await fs.promises.appendFile(path.join(stateDir, LOG), `${JSON.stringify(entry)}\n`, { mode: 0o600 });
 }
