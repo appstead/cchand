@@ -1,4 +1,4 @@
-// What every cchand page draws with. A copy of the helpers in app.js, which moves to these modules later.
+// What every cchand page draws with: the server's page (app.js) and the plugin's (console/).
 
 /** An element with attributes (`on…` are listeners; false, null and undefined are left out) and children. */
 export function el(tag, attrs = {}, ...children) {

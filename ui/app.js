@@ -1,4 +1,5 @@
 // The cchand page. Text from the server goes in with textContent only, never as HTML.
+import { ago, check, el, modal, short } from './lib/dom.js';
 
 const app = document.getElementById('app');
 
@@ -40,17 +41,6 @@ function telegramScreen(message) {
 }
 
 /** Builds an element: el('p', {class: 'muted'}, 'text', child). Attributes starting with "on" are listeners. */
-function el(tag, attrs = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (v === undefined || v === null || v === false) continue;
-    if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
-    else node.setAttribute(k, v === true ? '' : v);
-  }
-  for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) node.append(c);
-  return node;
-}
-
 /** A call to the API; a change carries the header the server asks of every change. */
 async function api(method, path, body, again = true) {
   const init = { method, headers: {} };
@@ -73,16 +63,6 @@ async function api(method, path, body, again = true) {
 }
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function ago(iso) {
-  const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
-  if (s < 60) return 'just now';
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
-  return new Date(iso).toLocaleDateString();
-}
-
-const short = (id) => id.slice(0, 8);
 
 /** A session's state in words; one that waits names the laptop it waits for. */
 const stateLabel = (row) => (row.state === 'parked' && row.for ? `waits for ${row.for.name}` : (STATE_LABEL[row.state] ?? row.state));
@@ -297,17 +277,6 @@ function parkedView(row) {
     el('div', { class: 'card' }, el('div', { class: 'title' }, stateLabel(row)), el('p', {}, `Claude does not run here. On ${row.for?.name ?? 'that laptop'}, take it with `, el('code', {}, takeLine(row)), '.')),
     el('div', { class: 'row' }, el('button', { class: 'ghost', onclick: () => void runHereAgain(row) }, 'Run here again'), el('button', { onclick: () => bringBackDialog(row) }, `Bring back to ${backTo(row)}`)),
   );
-}
-
-function modal(...content) {
-  const box = el('div', { class: 'modal' }, ...content);
-  const back = el('div', { class: 'backdrop' }, box);
-  document.body.append(back);
-  return { box, close: () => back.remove() };
-}
-
-function check(ok, text, detail) {
-  return el('li', { class: ok === true ? 'ok' : ok === false ? 'bad' : 'info' }, el('span', { class: 'dot' }), el('div', {}, text, detail ? el('div', { class: 'muted small' }, detail) : null));
 }
 
 function sendDialog(row) {

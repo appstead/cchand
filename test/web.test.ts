@@ -115,6 +115,7 @@ test('web: the page comes with its security headers; a path not on the list is n
     assert.match(String(page.headers['content-security-policy']), /default-src 'none'; script-src 'self'/);
     assert.equal(page.headers['x-content-type-options'], 'nosniff');
     assert.equal((await request({ port: w.port, path: '/app.js' })).status, 200);
+    assert.equal((await request({ port: w.port, path: '/lib/dom.js' })).status, 200);
     for (const p of ['/index.html', '/../package.json', '/%2e%2e/package.json', '/ui/app.js']) assert.equal((await request({ port: w.port, path: p })).status, 404, p);
   } finally {
     await w.close();
