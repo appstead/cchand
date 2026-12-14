@@ -12,6 +12,8 @@ import { connectedLaptops, helloLaptop, knownLaptops, recordOrigin } from './lap
 import { takeLock } from './lock.js';
 import { bundleFor, parkArrived, parkRunning, taken, unpark } from './parked.js';
 import { parkedIds, pruneMoves, readParked } from './parked-records.js';
+import { OWNER_API, prepareOwner, publishOwner, withdrawOwner } from './owner.js';
+import { cchandVersion } from './version.js';
 import { shellQuote, sshRemote } from './remote.js';
 import { accept, release, releaseDone } from './server.js';
 import { projectHere, recordMove } from './moves.js';
@@ -406,7 +408,11 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
       bot.setApp(url);
     },
   });
-  servers = await serveWeb({ stateDir, listen, port, routes: { ...routes, ...telegramRoutes({ stateDir, control: bot, nowMs: Date.now }), ...tunnelRoutes({ stateDir, control: tunnel }) }, nowMs: Date.now, publicHost: () => tunnel.publicHost(), miniApp: new MiniAppSessions({ stateDir, nowMs: Date.now, log }) });
+  const owner = await prepareOwner({ stateDir });
+  if (!owner.ok) return (io.err(`${owner.message}\n`), 1);
+  const ownerAt = { socket: owner.socket, token: owner.token };
+  servers = await serveWeb({ stateDir, listen, port, routes: { ...routes, ...telegramRoutes({ stateDir, control: bot, nowMs: Date.now }), ...tunnelRoutes({ stateDir, control: tunnel }) }, nowMs: Date.now, publicHost: () => tunnel.publicHost(), miniApp: new MiniAppSessions({ stateDir, nowMs: Date.now, log }), owner: ownerAt });
+  await publishOwner({ stateDir, owner: { ...ownerAt, api: OWNER_API, version: await cchandVersion(), pid: process.pid } });
   tunnel.apply(await readServeSettings(stateDir));
   await bot.restart();
   const enabled = async (kind: NoticeKind): Promise<boolean> => (await readServeSettings(stateDir)).notify[kind];
@@ -445,6 +451,7 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
   clearInterval(pruning);
   tunnel.dispose();
   bot.stop();
+  await withdrawOwner({ stateDir });
   await servers.close();
   return 0;
 }

@@ -166,6 +166,10 @@ Options of `cchand serve`:
 
 After a reboot of the server, run the `tmux new-session …` line again.
 
+Besides the page, `serve` listens on a Unix socket, `~/.cchand/owner.sock`, for tools of the server's own user. It asks
+for a token made new each time `serve` starts and written, with the socket's path, to `~/.cchand/owner.json` (only you
+can read either); both go when `serve` stops. A laptop reads that file over ssh and keeps the token in memory only.
+
 ## 5. Install it on the laptop and open the UI
 
 Install the same package on the laptop:
