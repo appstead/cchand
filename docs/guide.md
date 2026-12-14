@@ -389,9 +389,20 @@ needed for it (the server must still be set up as in parts 2–3).
 | `cchand push <session id> --to myserver` | sends that session |
 | `cchand pull` | in the project folder: brings back its session that is away |
 | `cchand pull <session id> --from myserver` | brings back that session |
+| `cchand push --to myserver --for <laptop>` | sends the session to wait on the server for another laptop (its name or id) |
+| `cchand take <session id> --from myserver [--into <checkout>]` | on that laptop: takes it |
+| `cchand push <session id> --to myserver --fork` | sends a copy under a new id of a session that went on elsewhere |
 
 `push` prints the command to join the session on the server; `pull` prints where the server's work is and how to take
 it, as in part 9.
+
+**From one laptop to another.** `push --for` does not start Claude on the server: the session waits there until the
+other laptop runs `take` (the server never reaches into a laptop). `take` finds that laptop's own checkout of the same
+repository by its `origin` (the one its sessions use, or the one you chose before, kept in `~/.cchand/checkouts.json`)
+and asks for `--into <path>` when there is none or several. As with `pull`, the work arrives as the branch
+`handoff/<session id>`; your checkout and its working tree are untouched, and a copy of the session already there is
+kept, the one taken becoming a session of its own. Afterwards, `pull` on the first laptop says where the session went on, and opening it there
+warns; `push --fork` sends that laptop's copy anyway, under a new id.
 
 On the server:
 
@@ -403,7 +414,8 @@ On the server:
 | `cchand telegram token` | stores a bot token (typed or piped, never an argument) |
 | `cchand telegram token --clear` | removes it |
 
-`accept`, `release` and `hook` are run by cchand itself; you do not need them.
+`accept`, `release`, `park`, `unpark`, `parked`, `bundle`, `taken`, `laptop` and `hook` are run by cchand itself; you
+do not need them.
 
 ## What travels and what never does
 

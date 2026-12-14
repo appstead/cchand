@@ -5,14 +5,12 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { exec } from '../src/exec.js';
 import { readHandoff } from '../src/handoff.js';
 import { readOrigin } from '../src/laptops.js';
 import { pullSession, pushSession } from '../src/laptop.js';
-import type { Remote } from '../src/remote.js';
 import { parseSessionId } from '../src/session-id.js';
 import { folderOf } from '../src/transcript.js';
-import { git, laptopWithSession, MAC, sessionLine, tmp } from './helpers.js';
+import { fakeRemote, git, laptopWithSession, MAC, server, sessionLine } from './helpers.js';
 
 const id = parseSessionId('a674947e-59dc-49d6-9e65-d665e9ae4821');
 assert.ok(id);
@@ -22,35 +20,13 @@ const OLD = new Date(NOW - 10 * 60_000);
 const line = (n: number | string, cwd: string): string => sessionLine({ id, n, cwd });
 const laptop = () => laptopWithSession({ id, oldMs: OLD.getTime() });
 
-/** A server home with fake `claude` and `tmux` first on its PATH; tmux writes what it was asked to `tmux.log`. */
-function server(): { home: string; bin: string } {
-  const home = tmp('server-home');
-  const bin = tmp('server-bin');
-  const script = (name: string, body: string): void => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-  script('claude', `case "$1" in --version) echo "2.1.337 (Claude Code)";; auth) echo '{"loggedIn":true,"loginExpiresAt":null}';; esac`);
-  script('tmux', `echo "$*" >> "$HOME/tmux.log"\ncase "$1" in has-session|capture-pane) exit 1;; esac`);
-  return { home, bin };
-}
-
-function fakeRemote({ home, bin }: { home: string; bin: string }): Remote {
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, PATH: `${bin}:${process.env['PATH'] ?? ''}` };
-  delete env['CLAUDE_CONFIG_DIR'];
-  return {
-    host: 'droplet',
-    run: (command, args, options = {}) =>
-      command === 'cchand' ? exec(cli.node, [cli.script, ...args], { cwd: home, env: { ...env, ...options.env } }) : exec(command, args, { cwd: home, env: { ...env, ...options.env } }),
-    upload: ({ from, to }) => fs.promises.cp(from, path.join(home, to), { recursive: true }),
-    download: ({ from, to }) => fs.promises.cp(path.join(home, from), to, { recursive: true }),
-  };
-}
-
 test('push, then pull: the session, its unsaved work and the settings go; the server work and transcript come back', async () => {
   const l = laptop();
   const s = server();
   const remote = fakeRemote(s);
   const cwd = path.join(l.repo, 'pkg');
 
-  const pushed = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote, cli, nowMs: NOW, id: null, cwd, laptop: MAC });
+  const pushed = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote, cli, nowMs: NOW, id: null, cwd, laptop: MAC, forLaptop: null, fork: false });
   assert.ok(pushed.ok, JSON.stringify(pushed));
   assert.deepEqual(pushed.hooksWithLocalPaths, ['PreToolUse']);
   assert.equal(pushed.wholeHistory, true, 'the server had none of the repository');
@@ -72,7 +48,7 @@ test('push, then pull: the session, its unsaved work and the settings go; the se
   const origin = await readOrigin({ home: s.home, id });
   assert.deepEqual([origin?.id, origin?.name], [MAC.id, MAC.name], 'the server knows which laptop sent it');
 
-  const again = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote, cli, nowMs: NOW, id, cwd, laptop: MAC });
+  const again = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote, cli, nowMs: NOW, id, cwd, laptop: MAC, forLaptop: null, fork: false });
   assert.ok(!again.ok && again.reason === 'handed_off', 'a session away is not sent twice');
 
   // The server goes on: claude writes, the agent changes a file.
@@ -100,7 +76,7 @@ test('push: a server where claude is not signed in is refused before anything is
   const l = laptop();
   const s = server();
   fs.writeFileSync(path.join(s.bin, 'claude'), `#!/bin/sh\ncase "$1" in --version) echo "2.1.337";; auth) echo '{"loggedIn":false,"loginExpiresAt":null}'; exit 1;; esac\n`, { mode: 0o755 });
-  const r = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote: fakeRemote(s), cli, nowMs: NOW, id, cwd: path.join(l.repo, 'pkg'), laptop: MAC });
+  const r = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote: fakeRemote(s), cli, nowMs: NOW, id, cwd: path.join(l.repo, 'pkg'), laptop: MAC, forLaptop: null, fork: false });
   assert.ok(!r.ok && r.reason === 'server_not_ready');
   assert.equal(r.readiness?.login.state, 'signed-out');
   assert.equal(fs.existsSync(path.join(s.home, '.cchand')), false);
@@ -111,7 +87,7 @@ test('push: unsaved work that holds a credential is refused, named by file, and 
   const l = laptop();
   const s = server();
   fs.writeFileSync(path.join(l.repo, 'pkg', 'deploy.sh'), `KEY=AKIA${'IOSFODNN7EXAMPLE'}\n`);
-  const r = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote: fakeRemote(s), cli, nowMs: NOW, id, cwd: path.join(l.repo, 'pkg'), laptop: MAC });
+  const r = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote: fakeRemote(s), cli, nowMs: NOW, id, cwd: path.join(l.repo, 'pkg'), laptop: MAC, forLaptop: null, fork: false });
   assert.ok(!r.ok && r.reason === 'secrets');
   assert.deepEqual(r.findings?.map((f) => f.file), ['pkg/deploy.sh']);
   assert.equal(fs.existsSync(path.join(s.home, '.cchand', 'incoming')), false);
@@ -120,6 +96,6 @@ test('push: unsaved work that holds a credential is refused, named by file, and 
 test('push: a session being written right now is refused', async () => {
   const l = laptop();
   fs.utimesSync(l.transcript, new Date(NOW), new Date(NOW));
-  const r = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote: fakeRemote(server()), cli, nowMs: NOW, id, cwd: path.join(l.repo, 'pkg'), laptop: MAC });
+  const r = await pushSession({ claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, remote: fakeRemote(server()), cli, nowMs: NOW, id, cwd: path.join(l.repo, 'pkg'), laptop: MAC, forLaptop: null, fork: false });
   assert.ok(!r.ok && r.reason === 'active');
 });

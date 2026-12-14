@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMMANDS, parseArgs } from './cli-args.js';
-import { acceptCommand, bundleCommand, connect, laptopCommand, pair, parkCommand, takenCommand, unparkCommand, pull, push, realIo, releaseCommand, serve, telegram } from './commands.js';
+import { acceptCommand, bundleCommand, connect, laptopCommand, pair, parkCommand, parkedCommand, take, takenCommand, unparkCommand, pull, push, realIo, releaseCommand, serve, telegram } from './commands.js';
 import { handleHook } from './hook.js';
 import { formatSessions } from './ls.js';
 import { claudeDir, listSessions } from './sessions.js';
@@ -84,6 +84,8 @@ async function main(argv: readonly string[]): Promise<number> {
       if (parsed.command === 'unpark') return unparkCommand(parsed.args, io());
       if (parsed.command === 'bundle') return bundleCommand(parsed.args, io());
       if (parsed.command === 'taken') return takenCommand(parsed.args, io());
+      if (parsed.command === 'parked') return parkedCommand(parsed.args, io());
+      if (parsed.command === 'take') return take(parsed.args, io());
       if (parsed.command === 'connect') return connect(parsed.args, io());
       if (parsed.command === 'serve') return serve(parsed.args, io());
       if (parsed.command === 'pair') return pair(parsed.args, io());

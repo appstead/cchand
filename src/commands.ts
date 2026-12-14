@@ -5,12 +5,13 @@ import * as path from 'node:path';
 import { connectFiles, runTunnel, serveClient } from './connect.js';
 import { localRunner } from './exec.js';
 import { handoffsIn, isHost, readHandoff } from './handoff.js';
-import { pullSession, pushSession, type Failure } from './laptop.js';
+import { laptopNamed, pullSession, pushSession, serverLaptops, type Failure } from './laptop.js';
+import { takeSession } from './take.js';
 import { ensureLaptop, MAX_NAME, parseLaptopId, parseLaptopName, renameLaptop, type Laptop } from './laptop-id.js';
 import { connectedLaptops, helloLaptop, knownLaptops, recordOrigin } from './laptops.js';
 import { takeLock } from './lock.js';
 import { bundleFor, parkArrived, parkRunning, taken, unpark } from './parked.js';
-import { pruneMoves } from './parked-records.js';
+import { parkedIds, pruneMoves, readParked } from './parked-records.js';
 import { shellQuote, sshRemote } from './remote.js';
 import { accept, release, releaseDone } from './server.js';
 import { projectHere, recordMove } from './moves.js';
@@ -97,19 +98,61 @@ function reportFailure(io: Io, f: Failure): number {
 const laptopPaths = (io: Io) => ({ claudeDir: claudeDir({ env: io.env, home: io.home }), stateDir: path.join(io.home, '.cchand') });
 
 export async function push(args: readonly string[], io: Io): Promise<number> {
-  const flags = parseFlags(args, { '--to': 'value' });
+  const flags = parseFlags(args, { '--to': 'value', '--for': 'value', '--fork': 'flag' });
   if (typeof flags === 'string') return (io.err(`${flags}\n`), 2);
   const id = sessionArg(flags, io, { required: false });
   const host = flags.options.get('--to');
+  const named = flags.options.get('--for');
   if (id === 'bad') return 2;
   if (typeof host !== 'string' || !isHost(host)) return (io.err('say where to: --to <ssh host>\n'), 2);
+  if (named === true) return (io.err('--for names a laptop: its name or id\n'), 2);
   const paths = laptopPaths(io);
   const laptop = await ensureLaptop({ stateDir: paths.stateDir, hostname: os.hostname() });
-  const r = await pushSession({ ...paths, home: io.home, remote: sshRemote(host), cli: io.cli, nowMs: Date.now(), id, cwd: io.cwd, laptop });
+  const remote = sshRemote(host);
+  let forLaptop: Laptop | null = null;
+  if (named !== undefined) {
+    const listed = await serverLaptops(remote);
+    if (!listed.ok) return reportFailure(io, listed);
+    const found = laptopNamed({ laptops: listed.laptops, named });
+    if (!found.ok) return reportFailure(io, found);
+    forLaptop = found.laptop;
+  }
+  const r = await pushSession({ ...paths, home: io.home, remote, cli: io.cli, nowMs: Date.now(), id, cwd: io.cwd, laptop, forLaptop, fork: flags.options.has('--fork') });
   if (!r.ok) return reportFailure(io, r);
-  io.out(`Sent ${r.id} to ${host}${r.wholeHistory ? ' (with the whole history of the repository)' : ''}.\nJoin it: ${printable(r.attach)}\n`);
+  const what = r.forkOf === undefined ? r.id : `a copy of ${r.forkOf} as ${r.id}`;
+  io.out(`Sent ${what} to ${host}${r.wholeHistory ? ' (with the whole history of the repository)' : ''}.\n`);
+  io.out(r.attach === null ? `It waits there for ${forLaptop?.name ?? 'the laptop'}: there, cchand take ${r.id} --from ${host}\n` : `Join it: ${printable(r.attach)}\n`);
   if (r.hooksWithLocalPaths.length > 0) io.out(`These hooks name paths of this machine and will not find them there: ${r.hooksWithLocalPaths.join(', ')}\n`);
   for (const s of r.settingsSkipped) io.out(`Not sent: ${s}\n`);
+  return 0;
+}
+
+/** `cchand take <id> --from <host> [--into <checkout>] [--anyway]`: this laptop takes a session that waits on the server. */
+export async function take(args: readonly string[], io: Io): Promise<number> {
+  const flags = parseFlags(args, { '--from': 'value', '--into': 'value', '--anyway': 'flag' });
+  if (typeof flags === 'string') return (io.err(`${flags}\n`), 2);
+  const id = sessionArg(flags, io, { required: true });
+  if (id === 'bad' || id === null) return 2;
+  const host = flags.options.get('--from');
+  const into = flags.options.get('--into');
+  if (typeof host !== 'string' || !isHost(host)) return (io.err('say where from: --from <ssh host>\n'), 2);
+  if (into === true) return (io.err('--into names a checkout of the repository\n'), 2);
+  const paths = laptopPaths(io);
+  const laptop = await ensureLaptop({ stateDir: paths.stateDir, hostname: os.hostname() });
+  const r = await takeSession({ ...paths, remote: sshRemote(host), id, laptop, into: into ?? null, anyway: flags.options.has('--anyway') });
+  if (!r.ok) {
+    const code = reportFailure(io, r);
+    for (const c of r.candidates ?? []) io.err(`  ${c}\n`);
+    return code;
+  }
+  const o = r.outcome;
+  io.out(o.kind === 'forked' ? `Taken: ${r.id}. A copy of it was here already and went on: the one taken is session ${o.fork.id}.\n` : `Taken: ${r.id}.\n`);
+  io.out(`Go on with it: cd ${printable([r.cwd])} && claude --resume ${o.kind === 'forked' ? o.fork.id : r.id}\n`);
+  if (r.branch !== null) {
+    io.out(`Its work is on the branch ${r.branch} of ${r.checkout}; your checkout is untouched.\n`);
+    io.out(`  take it: git stash push -u && git switch ${r.branch}\n`);
+  }
+  if (r.serverNote !== undefined) io.err(`${r.serverNote}\n`);
   return 0;
 }
 
@@ -282,16 +325,28 @@ export async function bundleCommand(args: readonly string[], io: Io): Promise<nu
   return answer(io, r, r.ok);
 }
 
-/** `cchand taken <id> --by <laptop id>`: the laptop has the session; the server lets it go and remembers where. */
+/**
+ * `cchand taken <id> --by <laptop id> --name <its name>`: the laptop has the session; the server lets it go and
+ * remembers where. The laptop need not have connected here: `take` runs over ssh alone.
+ */
 export async function takenCommand(args: readonly string[], io: Io): Promise<number> {
-  const flags = parseFlags(args, { '--by': 'value' });
+  const flags = parseFlags(args, { '--by': 'value', '--name': 'value' });
   if (typeof flags === 'string') return answer(io, { ok: false, reason: 'bad_request', message: flags }, false);
   const id = sessionArg(flags, io, { required: true });
   if (id === 'bad' || id === null) return 2;
-  const by = await knownLaptop({ io, value: flags.options.get('--by') });
-  if (typeof by === 'number') return by;
-  const r = await taken({ home: io.home, id, by, nowMs: Date.now() });
+  const byId = parseLaptopId(flags.options.get('--by'));
+  const name = parseLaptopName(flags.options.get('--name'));
+  if (byId === null || name === null) return answer(io, { ok: false, reason: 'bad_laptop', message: `the laptop is named by its id and a name of 1 to ${MAX_NAME} characters` }, false);
+  const r = await taken({ home: io.home, id, by: { id: byId, name }, nowMs: Date.now() });
   return answer(io, r, r.ok);
+}
+
+/** `cchand parked`: the sessions that wait here for a laptop, for one to take. */
+export async function parkedCommand(args: readonly string[], io: Io): Promise<number> {
+  if (args.length > 0) return answer(io, { ok: false, reason: 'bad_request', message: 'cchand parked takes no arguments' }, false);
+  const ids = await parkedIds({ home: io.home });
+  const all = await Promise.all(ids.map(async (id) => ({ id, parked: await readParked({ home: io.home, id }) })));
+  return answer(io, { ok: true, parked: all.flatMap(({ id, parked }) => (parked === null ? [] : [{ id, ...parked }])) }, true);
 }
 
 /**

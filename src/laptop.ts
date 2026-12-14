@@ -8,11 +8,11 @@ import { exportCode, importCode, suggestBase } from './code.js';
 import type { ExecResult } from './exec.js';
 import { Git } from './git.js';
 import { remoteOf } from './git-remote.js';
-import { readHandoff, recordHandoff } from './handoff.js';
-import type { Laptop } from './laptop-id.js';
+import { markMoved, readHandoff, recordHandoff } from './handoff.js';
+import { parseLaptopId, parseLaptopName, type Laptop } from './laptop-id.js';
 import { sha256File } from './hash.js';
 import { cchandCommand, cchandHooks, isCchandGroup } from './hook.js';
-import { pullTranscript, type PullOutcome } from './pull.js';
+import { freshId, pullTranscript, writeFork, type PullOutcome } from './pull.js';
 import { checkReadiness, type Readiness } from './readiness.js';
 import type { Remote } from './remote.js';
 import { CLAUDE, REPOS, incomingOf, outgoingOf } from './server-paths.js';
@@ -39,8 +39,10 @@ export type PushResult =
   | {
       ok: true;
       id: SessionId;
-      /** What to run on the server to join the session. */
-      attach: string[];
+      /** Set for `--fork`: the session it is a copy of. */
+      forkOf?: SessionId;
+      /** What to run on the server to join the session; null when it waits there for another laptop. */
+      attach: string[] | null;
       /** Hooks whose commands name a path of this machine: they will not find it on the server. */
       hooksWithLocalPaths: string[];
       /** What of the settings was left behind, and why. */
@@ -56,7 +58,7 @@ async function pick({ claudeDir, id, cwd }: { claudeDir: string; id: SessionId |
   return (await listSessions({ claudeDir })).find((s) => s.cwd === cwd) ?? null;
 }
 
-function remoteFailure(what: string, r: ExecResult): Failure {
+export function remoteFailure(what: string, r: ExecResult): Failure {
   // cchand on the server prints its answer as one JSON line; anything else is the error of ssh or of the shell.
   try {
     const parsed: unknown = JSON.parse(r.stdout);
@@ -77,17 +79,69 @@ function hooksWithPath({ hooks, home }: { hooks: Record<string, unknown[]> | nul
     .map(([event]) => event);
 }
 
-export async function pushSession({ claudeDir, stateDir, home, remote, cli, nowMs, id, cwd, laptop }: LaptopArgs & { id: SessionId | null; cwd: string; laptop: Laptop }): Promise<PushResult> {
+/** The laptops that connected to the server, as `cchand laptop list` there answers. */
+export async function serverLaptops(remote: Remote): Promise<{ ok: true; laptops: Laptop[] } | Failure> {
+  const r = await remote.run('cchand', ['laptop', 'list']);
+  if (r.code !== 0) return remoteFailure(`${remote.host} did not list its laptops`, r);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(r.stdout);
+  } catch {
+    return { ok: false, reason: 'bad_answer', message: `${remote.host} answered with something that is not JSON` };
+  }
+  const list = typeof parsed === 'object' && parsed !== null && 'laptops' in parsed && Array.isArray(parsed.laptops) ? (parsed.laptops as unknown[]) : [];
+  const laptops = list.flatMap((v): Laptop[] => {
+    if (typeof v !== 'object' || v === null) return [];
+    const l: Record<string, unknown> = { ...v };
+    const lid = parseLaptopId(l['id']);
+    const name = parseLaptopName(l['name']);
+    return lid === null || name === null ? [] : [{ id: lid, name }];
+  });
+  return { ok: true, laptops };
+}
+
+/** The laptop `--for` names, by its id or its name, among those that connected to the server. */
+export function laptopNamed({ laptops, named }: { laptops: readonly Laptop[]; named: string }): { ok: true; laptop: Laptop } | Failure {
+  const byId = laptops.find((l) => l.id === named);
+  if (byId !== undefined) return { ok: true, laptop: byId };
+  const byName = laptops.filter((l) => l.name === named);
+  const listed = laptops.map((l) => `${l.name} (${l.id})`).join(', ') || 'none';
+  if (byName.length === 1 && byName[0] !== undefined) return { ok: true, laptop: byName[0] };
+  return byName.length === 0
+    ? { ok: false, reason: 'unknown_laptop', message: `no laptop named ${named} has connected to the server; these have: ${listed}` }
+    : { ok: false, reason: 'ambiguous_laptop', message: `${byName.length} laptops are named ${named}: name one by its id: ${byName.map((l) => l.id).join(', ')}` };
+}
+
+export interface PushArgs extends LaptopArgs {
+  id: SessionId | null;
+  cwd: string;
+  laptop: Laptop;
+  /** Send it to wait on the server for this laptop, which takes it; Claude does not start on the server. */
+  forLaptop: Laptop | null;
+  /** Send a copy under a new id, the session here staying as it is: for one that went on on another laptop. */
+  fork: boolean;
+}
+
+export async function pushSession({ claudeDir, stateDir, home, remote, cli, nowMs, id, cwd, laptop, forLaptop, fork }: PushArgs): Promise<PushResult> {
   const session = await pick({ claudeDir, id, cwd });
   if (session === null) return { ok: false, reason: 'no_session', message: id === null ? `no session of ${cwd}` : `no session ${id} on this machine` };
   if (isActive({ session, nowMs })) return { ok: false, reason: 'active', message: `session ${session.id} is being written: close claude first` };
-  if ((await readHandoff({ stateDir, id: session.id })) !== null) return { ok: false, reason: 'handed_off', message: `session ${session.id} is already on a server: bring it back first` };
+  const handoff = await readHandoff({ stateDir, id: session.id });
+  if (handoff?.moved !== undefined && !fork) {
+    return { ok: false, reason: 'moved', message: `session ${session.id} went on on ${handoff.moved.to}: send a copy of this one under a new id with --fork` };
+  }
+  if (handoff !== null && handoff.moved === undefined) return { ok: false, reason: 'handed_off', message: `session ${session.id} is already on a server: bring it back first` };
   if (session.cwd === null) return { ok: false, reason: 'no_cwd', message: `the transcript of ${session.id} does not say where it ran` };
+  if (forLaptop?.id === laptop.id) return { ok: false, reason: 'self', message: `${laptop.name} is this laptop` };
+  const sent = fork ? freshId() : session.id;
 
   const serverHome = (await remote.run('printenv', ['HOME'])).stdout.trim();
   if (!path.posix.isAbsolute(serverHome)) return { ok: false, reason: 'remote', message: `cannot reach ${remote.host}` };
-  const readiness = await checkReadiness({ runner: { run: (c, a) => remote.run(c, a, { env: { CLAUDE_CONFIG_DIR: `${serverHome}/${CLAUDE}` } }) }, nowMs });
-  if (!readiness.ready) return { ok: false, reason: 'server_not_ready', message: `${remote.host} cannot take a session yet`, readiness };
+  if (forLaptop === null) {
+    // A session that waits for a laptop does not run on the server: it needs no Claude there.
+    const readiness = await checkReadiness({ runner: { run: (c, a) => remote.run(c, a, { env: { CLAUDE_CONFIG_DIR: `${serverHome}/${CLAUDE}` } }) }, nowMs });
+    if (!readiness.ready) return { ok: false, reason: 'server_not_ready', message: `${remote.host} cannot take a session yet`, readiness };
+  }
 
   const probe = new Git(session.cwd);
   const top = await probe.run(['rev-parse', '--show-toplevel']);
@@ -99,7 +153,7 @@ export async function pushSession({ claudeDir, stateDir, home, remote, cli, nowM
 
   const stage = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cchand-push-'));
   try {
-    const code = await exportCode({ cwd: session.cwd, id: session.id, out: path.join(stage, BUNDLE), base: has ? candidate : null });
+    const code = await exportCode({ cwd: session.cwd, id: sent, out: path.join(stage, BUNDLE), base: has ? candidate : null });
     if (!code.ok) return { ok: false, reason: code.reason, message: `the code of ${session.id} cannot go: ${code.reason}`, ...(code.findings === undefined ? {} : { findings: code.findings }) };
     const settings = await collectSettings({ claudeDir, home });
     if (!settings.ok) {
@@ -113,31 +167,50 @@ export async function pushSession({ claudeDir, stateDir, home, remote, cli, nowM
       await fs.promises.copyFile(path.join(claudeDir, ...f.path.split('/')), target);
     }
     const transcript = path.join(stage, TRANSCRIPT);
-    await fs.promises.copyFile(session.file, transcript);
+    if (fork) await writeFork({ source: session.file, target: transcript, from: session.id, to: sent });
+    else await fs.promises.copyFile(session.file, transcript);
     const sha256 = await sha256File(transcript);
     await writeManifest({
       dir: stage,
       manifest: {
-        id: session.id,
+        id: sent,
         transcriptSha256: sha256,
         code: { repo, subdir, branch: code.branch, head: code.head, base: code.base, bundle: code.bundle !== null, remote: await remoteOf(top.stdout.trim()) },
         settings: settings.manifest,
       },
     });
 
-    const incoming = incomingOf(session.id);
+    const incoming = incomingOf(sent);
     await remote.run('rm', ['-rf', '--', incoming]);
     await remote.run('mkdir', ['-p', '--', path.posix.dirname(incoming)]);
     await remote.upload({ from: stage, to: incoming });
-    const accepted = await remote.run('cchand', ['accept', session.id, '--from', laptop.id, '--name', laptop.name]);
+    const from = ['--from', laptop.id, '--name', laptop.name];
+    const accepted = await remote.run('cchand', forLaptop === null ? ['accept', sent, ...from] : ['park', sent, '--for', forLaptop.id, ...from]);
     if (accepted.code !== 0) return remoteFailure(`${remote.host} did not take it`, accepted);
 
-    await recordHandoff({ stateDir, handoff: { id: session.id, host: remote.host, sha256, at: new Date(nowMs).toISOString(), cwd: session.cwd } });
+    const at = new Date(nowMs).toISOString();
+    await recordHandoff({ stateDir, handoff: { id: sent, host: remote.host, sha256, at, cwd: session.cwd, ...(forLaptop !== null && { for: forLaptop.name }) } });
     await addHooks({ claudeDir, hooks: cchandHooks({ command: cchandCommand(cli), role: 'laptop' }), stale: isCchandGroup });
-    const attach = ['ssh', remote.host, '-t', ...parseAttach(accepted.stdout)];
-    return { ok: true, id: session.id, attach, hooksWithLocalPaths: hooksWithPath({ hooks: settings.manifest.hooks, home }), settingsSkipped: settings.skipped, wholeHistory: code.base === null };
+    const attach = forLaptop === null ? ['ssh', remote.host, '-t', ...parseAttach(accepted.stdout)] : null;
+    const result = { ok: true as const, id: sent, attach, hooksWithLocalPaths: hooksWithPath({ hooks: settings.manifest.hooks, home }), settingsSkipped: settings.skipped, wholeHistory: code.base === null };
+    return fork ? { ...result, forkOf: session.id } : result;
   } finally {
     await fs.promises.rm(stage, { recursive: true, force: true });
+  }
+}
+
+/** The server's answer that the session went to another laptop: that laptop's name and when. */
+function movedAnswer(stdout: string): { to: string; at: string } | null {
+  try {
+    const parsed: unknown = JSON.parse(stdout);
+    if (typeof parsed !== 'object' || parsed === null) return null;
+    const p: Record<string, unknown> = { ...parsed };
+    const to: unknown = typeof p['to'] === 'object' && p['to'] !== null ? (p['to'] as Record<string, unknown>)['name'] : undefined;
+    const name = parseLaptopName(to);
+    if (p['reason'] !== 'moved' || name === null || typeof p['at'] !== 'string' || !Number.isFinite(Date.parse(p['at']))) return null;
+    return { to: name, at: p['at'] };
+  } catch {
+    return null;
   }
 }
 
@@ -169,7 +242,13 @@ export async function pullSession({ claudeDir, stateDir, remote, id }: Pick<Lapt
   const handoff = await readHandoff({ stateDir, id });
   if (handoff === null) return { ok: false, reason: 'not_handed_off', message: `session ${id} was not sent from here` };
   const released = await remote.run('cchand', ['release', id]);
-  if (released.code !== 0) return remoteFailure(`${remote.host} did not give it back`, released);
+  if (released.code !== 0) {
+    const moved = movedAnswer(released.stdout);
+    if (moved === null) return remoteFailure(`${remote.host} did not give it back`, released);
+    // Kept here, so that opening the session, or sending it again, says where it went on.
+    await markMoved({ stateDir, id, to: moved.to, at: moved.at });
+    return { ok: false, reason: 'moved', message: `session ${id} went on on ${moved.to} at ${moved.at}: bring it from there, or send a copy of this one with push --fork` };
+  }
 
   const parent = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cchand-pull-'));
   try {

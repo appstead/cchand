@@ -31,6 +31,9 @@ export interface Moved {
   at: string;
 }
 
+/** At most this many commits a laptop names as ones it has, for `bundle --have`. */
+export const MAX_HAVE = 20;
+
 /** How long a laptop can still learn where its session went. */
 export const MOVES_KEPT_MS = 30 * 24 * 60 * 60_000;
 

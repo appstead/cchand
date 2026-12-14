@@ -9,7 +9,7 @@ import { sha256File } from './hash.js';
 import type { Laptop } from './laptop-id.js';
 import { readOrigin, recordOrigin } from './laptops.js';
 import { recordMove } from './moves.js';
-import { arrivedDir, readParked, recordMoved, writeParked, type Parked } from './parked-records.js';
+import { arrivedDir, MAX_HAVE, readParked, recordMoved, writeParked, type Parked } from './parked-records.js';
 import { accept, exists, handoffRef, notHereYet, release, releaseDone, subdirHere, takeCode, type AcceptResult, type Failure } from './server.js';
 import { serverPaths } from './server-paths.js';
 import type { SessionId } from './session-id.js';
@@ -97,8 +97,6 @@ export async function unpark({ home, id, runner, cli }: { home: string; id: Sess
   return accepted;
 }
 
-/** At most this many commits a laptop names as ones it has. */
-export const MAX_HAVE = 20;
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 export const isCommit = (s: string): boolean => COMMIT.test(s);
 

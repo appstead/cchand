@@ -175,7 +175,7 @@ test('taken: everything of the session goes from the server; where it went is ke
   const s = await server();
   await running(s);
   assert.equal((await s.run('release', id, '--for', LINUX.id)).code, 0);
-  const r = await s.run('taken', id, '--by', LINUX.id);
+  const r = await s.run('taken', id, '--by', LINUX.id, '--name', LINUX.name);
   assert.equal(r.code, 0, r.stdout);
   const paths = serverPaths(s.home);
   for (const gone of [paths.workOf(id), paths.parkedOf(id), paths.originOf(id), paths.outgoing(id)]) assert.ok(!fs.existsSync(gone), gone);
@@ -187,7 +187,7 @@ test('taken: everything of the session goes from the server; where it went is ke
 
   const pull = await s.run('release', id);
   assert.deepEqual([pull.code, pull.json['reason'], (pull.json['to'] as { name: string }).name], [1, 'moved', 'thinkpad']);
-  assert.equal((await s.run('taken', id, '--by', LINUX.id)).json['reason'], 'not_parked', 'taken once');
+  assert.equal((await s.run('taken', id, '--by', LINUX.id, '--name', LINUX.name)).json['reason'], 'not_parked', 'taken once');
 });
 
 test('release of a session that waits as it arrived gives the laptop it came from the same work back, without a bundle', async () => {
