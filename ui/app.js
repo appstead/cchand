@@ -84,6 +84,8 @@ function ago(iso) {
 
 const short = (id) => id.slice(0, 8);
 
+/** A session's state in words; one that waits names the laptop it waits for. */
+const stateLabel = (row) => (row.state === 'parked' && row.for ? `waits for ${row.for.name}` : (STATE_LABEL[row.state] ?? row.state));
 const STATE_LABEL = { active: 'active', idle: 'idle', handed: 'handed', running: 'running', waiting: 'waiting for you', stopped: 'stopped', parked: 'waiting for a laptop' };
 
 const store = { status: null, sessions: null, laptops: null, timer: null };
@@ -164,8 +166,11 @@ function shownRows() {
 }
 
 function actionsFor(row) {
+  if (row.where === 'server' && row.state === 'parked') {
+    return [el('button', { class: 'ghost', onclick: () => void runHereAgain(row) }, 'Run here again'), el('button', { onclick: () => bringBackDialog(row) }, 'Bring back')];
+  }
   if (row.where === 'server') {
-    return [el('button', { class: 'ghost', onclick: () => (location.hash = `#/session/${row.id}`) }, 'Open'), el('button', { onclick: () => bringBackDialog(row) }, 'Bring back')];
+    return [el('button', { class: 'ghost', onclick: () => (location.hash = `#/session/${row.id}`) }, 'Open'), el('button', { class: 'ghost', onclick: () => moveDialog(row) }, 'Move to laptop…'), el('button', { onclick: () => bringBackDialog(row) }, 'Bring back')];
   }
   if (row.state === 'handed') return [el('span', { class: 'muted' }, `on ${row.handedTo ?? 'a server'}`)];
   const busy = row.state === 'active';
@@ -194,7 +199,7 @@ function sessionsView() {
                   el('td', {}, el('div', { class: 'mono' }, short(r.id)), r.question ? el('div', { class: 'question' }, r.question) : null),
                   el('td', { title: r.cwd ?? '' }, r.project ?? '—'),
                   el('td', {}, placeOf(r)),
-                  el('td', {}, el('span', { class: `badge ${r.state}` }, STATE_LABEL[r.state] ?? r.state)),
+                  el('td', {}, el('span', { class: `badge ${r.state}` }, stateLabel(r))),
                   el('td', { class: 'muted' }, ago(r.updatedAt)),
                   el('td', { class: 'actions' }, actionsFor(r)),
                 ),
@@ -237,6 +242,7 @@ let paneTimer = null;
 
 function sessionView(id) {
   const row = (store.sessions ?? []).find((r) => r.id === id);
+  if (row?.state === 'parked') return parkedView(row);
   const pane = el('pre', { class: 'pane' }, 'Loading…');
   const input = el('input', { class: 'wide', placeholder: 'Reply to Claude…', maxlength: '4000', autocomplete: 'off' });
   const error = el('p', { class: 'error', role: 'alert' });
@@ -271,10 +277,26 @@ function sessionView(id) {
     form,
     error,
     el('p', { class: 'muted small' }, 'Typed into the session as one line, then Enter. To choose in a menu, join it: ', el('code', {}, `tmux attach -t =cchand-${id}`)),
-    el('div', { class: 'row' }, row ? el('button', { onclick: () => bringBackDialog(row) }, `Bring back to ${backTo(row)}`) : null),
+    el(
+      'div',
+      { class: 'row' },
+      row?.state === 'parked' ? el('button', { class: 'ghost', onclick: () => void runHereAgain(row) }, 'Run here again') : row ? el('button', { class: 'ghost', onclick: () => moveDialog(row) }, 'Move to laptop…') : null,
+      row ? el('button', { onclick: () => bringBackDialog(row) }, `Bring back to ${backTo(row)}`) : null,
+    ),
   );
   void loadPane();
   paneTimer = setInterval(() => void loadPane(), 3000);
+}
+
+/** A session that waits for a laptop: Claude does not run, so there is no pane to show or type into. */
+function parkedView(row) {
+  layout(
+    '#/server',
+    el('h1', {}, row.project ?? short(row.id)),
+    el('p', { class: 'muted mono' }, row.id),
+    el('div', { class: 'card' }, el('div', { class: 'title' }, stateLabel(row)), el('p', {}, `Claude does not run here. On ${row.for?.name ?? 'that laptop'}, take it with `, el('code', {}, takeLine(row)), '.')),
+    el('div', { class: 'row' }, el('button', { class: 'ghost', onclick: () => void runHereAgain(row) }, 'Run here again'), el('button', { onclick: () => bringBackDialog(row) }, `Bring back to ${backTo(row)}`)),
+  );
 }
 
 function modal(...content) {
@@ -308,6 +330,7 @@ function sendDialog(row) {
 
 // The server refuses a bring-back for two minutes after the transcript's last write (one writer at a time).
 const WRITING_HINT = 'It wrote to the session in the last two minutes: bring it back once that settles.';
+const WRITING_MOVE_HINT = 'It wrote to the session in the last two minutes: move it once that settles.';
 
 function bringBackDialog(row) {
   const connected = backOnline(row);
@@ -323,6 +346,57 @@ function bringBackDialog(row) {
     ),
     el('div', { class: 'row end' }, el('button', { class: 'ghost', onclick: () => m.close() }, 'Cancel'), el('button', { disabled: !connected, onclick: () => start('bring-back', row, m) }, 'Bring back')),
   );
+}
+
+/** What the laptop a session waits for runs to take it. */
+const takeLine = (row) => `cchand take ${row.id} --from <this server>`;
+
+/** Move to laptop: Claude stops here and the session waits on the server; the laptop takes it when it can. */
+function moveDialog(row) {
+  const laptops = store.laptops ?? [];
+  let chosen = laptops.find((l) => l.id !== row.from?.id)?.id ?? laptops[0]?.id ?? null;
+  const error = el('p', { class: 'error', role: 'alert' });
+  const pick = laptops.map((l) =>
+    el(
+      'label',
+      { class: 'switchrow' },
+      el('span', {}, l.connected ? l.name : `${l.name} · offline`),
+      el('input', { type: 'radio', name: 'laptop', value: l.id, checked: l.id === chosen, onchange: () => (chosen = l.id) }),
+    ),
+  );
+  const m = modal(
+    el('h2', {}, `Move ${row.project ?? short(row.id)} to a laptop`),
+    laptops.length === 0 ? el('p', { class: 'muted' }, 'No laptop has connected to this server yet.') : el('div', {}, ...pick),
+    el(
+      'ul',
+      { class: 'checks' },
+      check(!row.writing, row.writing ? 'Claude is writing it' : 'Claude is not writing it', row.writing ? WRITING_MOVE_HINT : null),
+      check(null, 'Claude stops here; the session and its work wait on the server', 'The laptop need not be connected: it takes the session when it runs ' + takeLine(row)),
+      check(null, 'On that laptop the work comes as the branch handoff/<id> of its own checkout, untouched otherwise'),
+    ),
+    error,
+    el('div', { class: 'row end' }, el('button', { class: 'ghost', onclick: () => m.close() }, 'Cancel'), el('button', { disabled: chosen === null, onclick: () => void park(row, chosen, error, () => m.close()) }, 'Move')),
+  );
+}
+
+async function park(row, laptop, error, done) {
+  const r = await api('POST', '/api/park', { id: row.id, laptop });
+  if (!r.json.ok) return void (error.textContent = r.json.message);
+  done();
+  await reload();
+  render();
+}
+
+async function runHereAgain(row) {
+  const r = await api('POST', '/api/unpark', { id: row.id });
+  await reload();
+  render();
+  if (!r.json.ok) alertLine(r.json.message);
+}
+
+/** A refusal with no dialog to show it in: at the top of the page, until the next draw. */
+function alertLine(text) {
+  app.prepend(el('p', { class: 'error', role: 'alert' }, text));
 }
 
 async function start(kind, row, m) {
@@ -428,7 +502,7 @@ function claudeCard() {
 const NOTICES = [
   ['needs-answer', 'Claude needs your answer'],
   ['finished', 'Claude finished'],
-  ['moved', 'A session handed over or brought back, and conflicts'],
+  ['moved', 'A session handed over, brought back, or moved to another laptop, and conflicts'],
   ['login', 'Claude’s sign-in on the server expired'],
   ['laptop', 'A laptop connected or went away'],
 ];
@@ -640,7 +714,7 @@ function phoneCard(row) {
       el('div', { class: 'title' }, row.project ?? short(row.id)),
       el('div', { class: 'muted small' }, `${short(row.id)} · ${placeOf(row)} · ${ago(row.updatedAt)}`),
       row.question ? el('div', { class: 'question' }, row.question) : null,
-      el('span', { class: `badge ${row.state}` }, row.state === 'handed' ? `on ${row.handedTo ?? 'a server'}` : (STATE_LABEL[row.state] ?? row.state)),
+      el('span', { class: `badge ${row.state}` }, row.state === 'handed' ? `on ${row.handedTo ?? 'a server'}` : stateLabel(row)),
     ),
     go ? el('span', { class: 'chev' }, '›') : null,
   );
@@ -684,7 +758,7 @@ function phoneCheck(ok, title, detail) {
 function phoneJob(kind, row) {
   return async () => {
     const box = el('div');
-    const r = await api('POST', kind === 'send' ? '/api/send' : '/api/bring-back', { id: row.id });
+    const r = await api('POST', kind === 'send' ? '/api/send' : '/api/bring-back', { id: row.id, laptop: row.laptop?.id });
     if (!r.json.ok && r.json.job === undefined) return void document.querySelector('.pbody')?.append(el('p', { class: 'error' }, r.json.message));
     phoneLayout({ title: kind === 'send' ? 'Sending' : 'Bringing back', sub: row.project ?? short(row.id), body: [box] });
     await follow(r.json.job, row, { box, close: () => (location.hash = kind === 'send' ? `#/session/${row.id}` : '#/sessions') });
@@ -751,8 +825,44 @@ function phoneBringBack(id) {
   });
 }
 
+function phoneMove(id) {
+  const row = (store.sessions ?? []).find((r) => r.id === id && r.where === 'server' && r.state !== 'parked');
+  if (!row) return phoneLayout({ title: 'Move to laptop', back: '#/sessions', body: [el('p', { class: 'muted' }, 'This session does not run on the server.')] });
+  const error = el('p', { class: 'error', role: 'alert' });
+  const laptops = store.laptops ?? [];
+  const to = (l) => async () => {
+    error.textContent = '';
+    await park(row, l.id, error, () => (location.hash = '#/sessions'));
+  };
+  phoneLayout({
+    title: 'Move to laptop',
+    sub: row.project ?? short(row.id),
+    back: `#/session/${id}`,
+    body: [
+      phoneCheck(!row.writing, row.writing ? 'Claude is writing it' : 'Claude is not writing it', row.writing ? WRITING_MOVE_HINT : null),
+      phoneCheck(null, 'It waits on the server', `Claude stops here. The laptop takes it with ${takeLine(row)}, connected or not now.`),
+      laptops.length === 0 ? el('p', { class: 'muted' }, 'No laptop has connected to this server yet.') : null,
+      ...laptops.map((l) => el('button', { class: 'pcard', onclick: to(l) }, el('div', { class: 'pcard-main' }, el('div', { class: 'title' }, l.name), el('div', { class: 'muted small' }, l.connected ? 'connected' : 'offline')), el('span', { class: 'chev' }, '›'))),
+      error,
+    ],
+  });
+}
+
 function phoneSession(id) {
   const row = (store.sessions ?? []).find((r) => r.id === id);
+  if (row?.state === 'parked') {
+    return phoneLayout({
+      title: row.project ?? short(id),
+      sub: `${short(id)} · server`,
+      back: '#/sessions',
+      body: [
+        el('span', { class: `badge ${row.state}` }, stateLabel(row)),
+        el('p', { class: 'muted small' }, `Claude does not run here. On ${row.for?.name ?? 'that laptop'}: `, el('code', {}, takeLine(row))),
+        can('POST /api/bring-back') ? el('a', { class: 'link', href: `#/bring-back/${id}` }, `Bring back to ${backTo(row)}`) : null,
+      ],
+      action: can('POST /api/unpark') ? { label: 'Run here again', onclick: () => void runHereAgain(row) } : null,
+    });
+  }
   const chat = el('div', { class: 'chat' }, el('p', { class: 'muted' }, 'Loading…'));
   const pane = el('pre', { class: 'pane', hidden: true });
   const input = el('input', { class: 'wide', placeholder: 'Type a reply…', maxlength: '4000', autocomplete: 'off' });
@@ -801,13 +911,14 @@ function phoneSession(id) {
     sub: `${short(id)} · server · tmux cchand-${short(id)}`,
     back: '#/sessions',
     body: [
-      row ? el('span', { class: `badge ${row.state}` }, STATE_LABEL[row.state] ?? row.state) : null,
+      row ? el('span', { class: `badge ${row.state}` }, stateLabel(row)) : null,
       chat,
       pane,
       el('button', { class: 'link', onclick: () => ((terminal = !terminal), (pane.hidden = !terminal), (chat.hidden = terminal), void load()) }, 'Terminal / conversation'),
       el('div', { class: `asks ${waiting ? 'on' : ''}` }, waiting ? el('div', { class: 'who' }, 'Claude asks') : null, row?.question ? el('p', {}, row.question) : null, el('form', { onsubmit: (e) => (e.preventDefault(), void reply()) }, input)),
       error,
       el('hr'),
+      row && can('POST /api/park') ? el('a', { class: 'link', href: `#/move/${id}` }, 'Move to laptop…') : null,
       can('POST /api/bring-back') ? el('a', { class: 'link', href: `#/bring-back/${id}` }, `Bring back to ${row ? backTo(row) : 'its laptop'}`) : null,
       el('div', { class: 'muted small' }, 'Stop and send it to its laptop when that is online'),
       can('POST /api/stop') && row?.state !== 'stopped' ? stop : null,
@@ -909,12 +1020,13 @@ function render() {
   document.body.classList.toggle('phone-mode', phone());
   const hash = location.hash || '#/sessions';
   // A send names the laptop too: a session can be on more than one.
-  const [, page, id, laptopId] = /^#\/(session|send|bring-back)\/([0-9a-f-]{36})(?:\/([0-9a-f-]{36}))?$/.exec(hash) ?? [];
+  const [, page, id, laptopId] = /^#\/(session|send|bring-back|move)\/([0-9a-f-]{36})(?:\/([0-9a-f-]{36}))?$/.exec(hash) ?? [];
   const row = (store.sessions ?? []).find((r) => r.id === id && (laptopId === undefined || r.laptop?.id === laptopId));
   if (phone()) {
     if (page === 'session') return phoneSession(id);
     if (page === 'send') return phoneSend(id, laptopId);
     if (page === 'bring-back') return phoneBringBack(id);
+    if (page === 'move') return phoneMove(id);
     if (hash === '#/send') return phonePick();
     if (hash === '#/settings') return void phoneSettings();
     if (hash === '#/claude') return phoneClaude();
@@ -927,6 +1039,7 @@ function render() {
   // The phone's pages for a send or a bring-back are the desktop's dialogs.
   if (page === 'send' && row?.where === 'laptop') sendDialog(row);
   if (page === 'bring-back' && row?.where === 'server') bringBackDialog(row);
+  if (page === 'move' && row?.where === 'server') moveDialog(row);
 }
 
 async function reload() {

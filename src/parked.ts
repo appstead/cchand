@@ -14,7 +14,7 @@ import { accept, exists, handoffRef, notHereYet, release, releaseDone, subdirHer
 import { serverPaths } from './server-paths.js';
 import type { SessionId } from './session-id.js';
 import { findSession } from './sessions.js';
-import { attachCommand, startInTmux } from './tmux.js';
+import { acceptTrust, attachCommand, startInTmux, type TrustOutcome } from './tmux.js';
 import { BUNDLE, readTransfer, TRANSCRIPT, writeManifest } from './transfer.js';
 import { repoOfWorktree } from './web-sessions.js';
 
@@ -28,6 +28,7 @@ export async function parkRunning({ home, id, runner, nowMs, forLaptop }: { home
   if ((await readParked({ home, id })) !== null) return { ok: false, reason: 'parked', message: `session ${id} waits for a laptop already` };
   // `release` refuses while claude writes, stops it, and saves the work on the ref a bundle is built from.
   const released = await release({ home, id, runner, nowMs });
+  if (!released.ok && released.reason === 'active') return { ok: false, reason: 'active', message: 'claude is writing the session right now: let it finish, then move it' };
   if (!released.ok) return released;
   const read = await readTransfer({ dir: paths.outgoing(id), id });
   await fs.promises.rm(paths.outgoing(id), { recursive: true, force: true });
@@ -45,6 +46,7 @@ export async function parkRunning({ home, id, runner, nowMs, forLaptop }: { home
     remote: code.remote,
   };
   await writeParked({ home, id, parked });
+  await recordMove({ home, id, kind: 'parked', nowMs, project: code.repo, laptop: forLaptop.name });
   return { ok: true, parked };
 }
 
@@ -65,13 +67,24 @@ export async function parkArrived({ home, id, nowMs, forLaptop, from }: { home: 
   await writeParked({ home, id, parked });
   // A bring-back of a session that waits goes to the laptop it came from, as for one that runs here.
   if (from !== null) await recordOrigin({ home, id, laptop: from, nowMs });
+  await recordMove({ home, id, kind: 'parked', nowMs, project: code.repo, laptop: forLaptop.name });
   return { ok: true, parked };
 }
 
-export type UnparkResult = { ok: true; again: true; cwd: string; tmux: string; attach: string[] } | (AcceptResult & { again?: false });
+export type UnparkResult = { ok: true; again: true; cwd: string; tmux: string; attach: string[] } | (Extract<AcceptResult, { ok: true }> & { again?: false; trust: TrustOutcome }) | Failure;
+
+export interface UnparkArgs {
+  home: string;
+  id: SessionId;
+  runner: Runner;
+  cli: { node: string; script: string };
+  nowMs: number;
+  /** Waits while claude starts, to answer its trust prompt. */
+  pause: (ms: number) => Promise<void>;
+}
 
 /** Runs a waiting session here: again in its checkout, or for the first time from what arrived. It waits no more. */
-export async function unpark({ home, id, runner, cli }: { home: string; id: SessionId; runner: Runner; cli: { node: string; script: string } }): Promise<UnparkResult> {
+export async function unpark({ home, id, runner, cli, nowMs, pause }: UnparkArgs): Promise<UnparkResult> {
   const paths = serverPaths(home);
   const parked = await readParked({ home, id });
   if (parked === null) return notParked(id);
@@ -93,8 +106,11 @@ export async function unpark({ home, id, runner, cli }: { home: string; id: Sess
     await fs.promises.mkdir(paths.parkedOf(id), { recursive: true, mode: 0o700 });
     await fs.promises.rename(paths.incoming(id), arrivedDir({ home, id }));
     await writeParked({ home, id, parked });
+    return accepted;
   }
-  return accepted;
+  const trust = await acceptTrust({ runner, id, worktree: work, repo: accepted.repo, pause });
+  await recordMove({ home, id, kind: 'handed', nowMs, project: parked.repo });
+  return { ...accepted, trust };
 }
 
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;

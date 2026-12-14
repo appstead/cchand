@@ -6,7 +6,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serveClient } from '../src/connect.js';
-import { exec, type ExecResult } from '../src/exec.js';
+import { exec, type ExecResult, type Runner } from '../src/exec.js';
+import { webRoutes } from '../src/web-api.js';
+import type { Device } from '../src/web-auth.js';
 import { importCode } from '../src/code.js';
 import { fetchSession } from '../src/laptop-link.js';
 import { helloLaptop, readOrigin } from '../src/laptops.js';
@@ -29,6 +31,8 @@ const listTmux = { run: async () => ({ code: 1, stdout: '', stderr: '' }) };
 
 interface Server {
   home: string;
+  /** Runs commands as cchand serve there would: its fakes first on the PATH. */
+  runner: Runner;
   run: (...args: string[]) => Promise<ExecResult & { json: Record<string, unknown> }>;
   tmuxLog: () => string;
 }
@@ -46,6 +50,7 @@ async function server({ claude = signedIn }: { claude?: string } = {}): Promise<
   delete env['CLAUDE_CONFIG_DIR'];
   return {
     home,
+    runner: { run: (command, args) => exec(command, args, { env }) },
     run: async (...args) => {
       const r = await exec(process.execPath, [cliScript, ...args], { cwd: home, env });
       let json: Record<string, unknown> = {};
@@ -216,4 +221,27 @@ test('pruneMoves: a move older than 30 days is forgotten, a newer one kept', asy
   assert.equal(await pruneMoves({ home, nowMs: NOW }), 1);
   assert.equal(await readMoved({ home, id }), null);
   assert.equal((await readMoved({ home, id: other }))?.to.name, 'thinkpad');
+});
+
+test('POST /api/park and /api/unpark: Move to laptop and Run here again, from the page or the phone', async () => {
+  const s = await server();
+  await running(s);
+  const routes = webRoutes({ home: s.home, runner: s.runner, claudeRunner: s.runner, cli: { node: process.execPath, script: cliScript }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined });
+  const device: Device = { id: 'd', name: 'phone', pairedAt: new Date(NOW).toISOString(), sha256: 'x' };
+  const call = async (key: string, body: unknown) => {
+    const route = routes[key];
+    assert.ok(route, key);
+    return route({ method: 'POST', path: '', query: new URLSearchParams(), body, device, via: 'telegram' });
+  };
+  assert.equal((await call('POST /api/park', { id, laptop: '00000000-0000-4000-8000-000000000000' })).status, 400);
+  assert.equal((await call('POST /api/park', { id: 'b674947e-59dc-49d6-9e65-d665e9ae4822', laptop: LINUX.id })).status, 404);
+  const parked = await call('POST /api/park', { id, laptop: LINUX.id });
+  assert.deepEqual([parked.status, parked.body], [200, { ok: true, for: LINUX }]);
+  const [row] = await serverSessions({ home: s.home, runner: listTmux, nowMs: NOW });
+  assert.equal(row?.state, 'parked');
+  assert.equal((await call('POST /api/park', { id, laptop: LINUX.id })).status, 409, 'it waits already');
+
+  assert.equal((await call('POST /api/unpark', { id })).status, 200);
+  assert.equal(await readParked({ home: s.home, id }), null);
+  assert.deepEqual((await call('POST /api/unpark', { id })).body, { ok: false, reason: 'not_parked', message: `session ${id} does not wait here for a laptop` });
 });

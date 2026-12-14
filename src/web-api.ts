@@ -5,6 +5,7 @@ import { exec, type Runner } from './exec.js';
 import { parseLaptopId, type LaptopId } from './laptop-id.js';
 import { laptopList } from './laptop-link.js';
 import { knownLaptops, readOrigins } from './laptops.js';
+import { parkRunning, unpark } from './parked.js';
 import { checkReadiness, type Readiness } from './readiness.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 import { paneTail, stopTmux, typeReply } from './tmux.js';
@@ -82,6 +83,9 @@ export function webRoutes(ctx: WebContext): Routes {
     );
   };
   const notHere = { status: 404, body: { ok: false, reason: 'not_here', message: 'no such session on the server' } };
+  const field = (body: unknown, key: string): unknown => (typeof body === 'object' && body !== null && key in body ? (body as Record<string, unknown>)[key] : null);
+  /** A refusal of the session as it is now, told with its reason; a move of it already under way first. */
+  const refusal = (r: { reason: string; message: string }): ApiReply => ({ status: r.reason === 'not_parked' || r.reason === 'not_here' ? 404 : 409, body: { ok: false, reason: r.reason, message: r.message } });
 
   /** Starts a send or a bring-back of the session the body names; one job per session at a time. */
   const move = async ({ kind, body }: { kind: 'send' | 'bring-back'; body: unknown }): Promise<ApiReply> => {
@@ -115,6 +119,27 @@ export function webRoutes(ctx: WebContext): Routes {
     'POST /api/send': async ({ body }) => move({ kind: 'send', body }),
 
     'POST /api/bring-back': async ({ body }) => move({ kind: 'bring-back', body }),
+
+    /** Move to laptop: claude here stops and the session waits for that laptop, which takes it with `cchand take`. */
+    'POST /api/park': async ({ body }) => {
+      const id = await hereId(field(body, 'id'));
+      if (id === null) return notHere;
+      const laptopId = parseLaptopId(field(body, 'laptop'));
+      const forLaptop = laptopId === null ? undefined : (await knownLaptops({ home: ctx.home })).find((l) => l.id === laptopId);
+      if (forLaptop === undefined) return { status: 400, body: { ok: false, reason: 'unknown_laptop', message: 'no laptop with this id has connected to this server' } };
+      if (jobs.runningFor(id) !== undefined) return { status: 409, body: { ok: false, reason: 'busy', message: 'the session is being moved right now' } };
+      const r = await parkRunning({ home: ctx.home, id, runner: ctx.runner, nowMs: ctx.nowMs(), forLaptop: { id: forLaptop.id, name: forLaptop.name } });
+      return r.ok ? { status: 200, body: { ok: true, for: r.parked.for } } : refusal(r);
+    },
+
+    /** Run here again: a session that waits for a laptop runs on the server instead. */
+    'POST /api/unpark': async ({ body }) => {
+      const id = parseSessionId(field(body, 'id'));
+      if (id === null) return notHere;
+      if (jobs.runningFor(id) !== undefined) return { status: 409, body: { ok: false, reason: 'busy', message: 'the session is being moved right now' } };
+      const r = await unpark({ home: ctx.home, id, runner: ctx.runner, cli: ctx.cli, nowMs: ctx.nowMs(), pause: ctx.pause });
+      return r.ok ? { status: 200, body: { ok: true } } : refusal(r);
+    },
 
     'POST /api/claude/login': async () => {
       const r = await startLogin({ runner: ctx.runner, claudeDir: serverPaths(ctx.home).claude, pause: ctx.pause });

@@ -401,7 +401,8 @@ other laptop runs `take` (the server never reaches into a laptop). `take` finds 
 repository by its `origin` (the one its sessions use, or the one you chose before, kept in `~/.cchand/checkouts.json`)
 and asks for `--into <path>` when there is none or several. As with `pull`, the work arrives as the branch
 `handoff/<session id>`; your checkout and its working tree are untouched, and a copy of the session already there is
-kept, the one taken becoming a session of its own. Afterwards, `pull` on the first laptop says where the session went on, and opening it there
+kept, the one taken becoming a session of its own. A session that runs on the server goes the same way from the UI or
+the phone: **Move to laptop…** stops Claude there and lets it wait (**Run here again** undoes it). Afterwards, `pull` on the first laptop says where the session went on, and opening it there
 warns; `push --fork` sends that laptop's copy anyway, under a new id.
 
 On the server:

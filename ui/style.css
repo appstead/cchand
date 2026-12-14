@@ -66,7 +66,7 @@ table.sessions { width: 100%; border-collapse: collapse; background: var(--panel
 .badge { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--panel2); color: var(--muted); white-space: nowrap; }
 .badge.active, .badge.running { color: var(--ok); background: #14261a; }
 .badge.waiting { color: var(--warn); background: #2a2414; }
-.badge.handed { color: var(--accent); background: #15213a; }
+.badge.handed, .badge.parked { color: var(--accent); background: #15213a; }
 .badge.stopped { color: var(--off); }
 
 label { display: block; margin: 0 0 6px; }

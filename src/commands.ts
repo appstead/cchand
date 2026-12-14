@@ -270,9 +270,7 @@ export async function releaseCommand(args: readonly string[], io: Io): Promise<n
   if (flags.options.has('--for')) {
     const forLaptop = await knownLaptop({ io, value: flags.options.get('--for') });
     if (typeof forLaptop === 'number') return forLaptop;
-    const project = await projectHere({ home: io.home, id });
     const r = await parkRunning({ home: io.home, id, runner: localRunner, nowMs: Date.now(), forLaptop });
-    if (r.ok) await recordMove({ home: io.home, id, kind: 'parked', nowMs: Date.now(), project, laptop: forLaptop.name });
     return answer(io, r, r.ok);
   }
   if (!flags.options.has('--done')) {
@@ -297,7 +295,6 @@ export async function parkCommand(args: readonly string[], io: Io): Promise<numb
   const forLaptop = await knownLaptop({ io, value: flags.options.get('--for') });
   if (typeof forLaptop === 'number') return forLaptop;
   const r = await parkArrived({ home: io.home, id, nowMs: Date.now(), forLaptop, from: from.laptop });
-  if (r.ok) await recordMove({ home: io.home, id, kind: 'parked', nowMs: Date.now(), project: r.parked.repo, laptop: forLaptop.name });
   return answer(io, r, r.ok);
 }
 
@@ -307,11 +304,8 @@ export async function unparkCommand(args: readonly string[], io: Io): Promise<nu
   if (typeof flags === 'string') return answer(io, { ok: false, reason: 'bad_request', message: flags }, false);
   const id = sessionArg(flags, io, { required: true });
   if (id === 'bad' || id === null) return 2;
-  const r = await unpark({ home: io.home, id, runner: localRunner, cli: io.cli });
-  if (!r.ok || r.again === true) return answer(io, r, r.ok);
-  const trust = await acceptTrust({ runner: localRunner, id, worktree: serverPaths(io.home).workOf(id), repo: r.repo, pause: realPause });
-  await recordMove({ home: io.home, id, kind: 'handed', nowMs: Date.now(), project: await projectHere({ home: io.home, id }) });
-  return answer(io, { ...r, trust }, true);
+  const r = await unpark({ home: io.home, id, runner: localRunner, cli: io.cli, nowMs: Date.now(), pause: realPause });
+  return answer(io, r, r.ok);
 }
 
 /** `cchand bundle <id> --have <commit>…`: packs a waiting session for the laptop that takes it. */

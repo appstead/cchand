@@ -47,6 +47,8 @@ export const PHONE_ROUTES: ReadonlySet<string> = new Set([
   'GET /api/sessions',
   'POST /api/send',
   'POST /api/bring-back',
+  'POST /api/park',
+  'POST /api/unpark',
   'GET /api/job',
   'GET /api/jobs',
   'GET /api/transcript',
