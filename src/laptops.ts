@@ -3,9 +3,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { writeAtomic } from './atomic.js';
-import { parseLaptopId, parseLaptopName, type Laptop } from './laptop-id.js';
+import { parseLaptopId, parseLaptopName, type Laptop, type LaptopId } from './laptop-id.js';
 import { serverPaths } from './server-paths.js';
 import type { SessionId } from './session-id.js';
+import { listening } from './watch.js';
 
 export interface KnownLaptop extends Laptop {
   /** UTC, ISO 8601: when it last opened its tunnel. */
@@ -68,9 +69,11 @@ export async function knownLaptops({ home }: { home: string }): Promise<KnownLap
     .slice(0, MAX_LAPTOPS);
 }
 
-/** The laptop the web UI talks to while it shows one: the one that opened its tunnel last. */
-export async function currentLaptop({ home }: { home: string }): Promise<KnownLaptop | null> {
-  return (await knownLaptops({ home }))[0] ?? null;
+/** The laptops whose tunnel is up now, by id, sorted: one string, so a watch sees a change as a new value. */
+export async function connectedLaptops({ home }: { home: string }): Promise<string> {
+  const laptops = await knownLaptops({ home });
+  const up = await Promise.all(laptops.map(async (l) => ((await listening(serverPaths(home).laptopSocket(l.id))) ? l.id : null)));
+  return up.filter((id): id is LaptopId => id !== null).sort().join(',');
 }
 
 /** Where a session here came from. */
@@ -91,6 +94,12 @@ export async function readOrigin({ home, id }: { home: string; id: SessionId }):
   const laptop = parseLaptopId(v['id']);
   const name = parseLaptopName(v['name']);
   return laptop === null || name === null ? null : { id: laptop, name, at: v['at'] };
+}
+
+/** The origins of these sessions, read at once; a session without one is left out. */
+export async function readOrigins({ home, ids }: { home: string; ids: readonly SessionId[] }): Promise<Map<SessionId, Origin>> {
+  const found = await Promise.all(ids.map(async (id) => [id, await readOrigin({ home, id })] as const));
+  return new Map(found.flatMap(([id, o]) => (o === null ? [] : [[id, o] as const])));
 }
 
 export async function clearOrigin({ home, id }: { home: string; id: SessionId }): Promise<void> {

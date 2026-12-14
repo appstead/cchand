@@ -86,7 +86,17 @@ const short = (id) => id.slice(0, 8);
 
 const STATE_LABEL = { active: 'active', idle: 'idle', handed: 'handed', running: 'running', waiting: 'waiting for you', stopped: 'stopped' };
 
-const store = { status: null, sessions: null, laptop: null, timer: null };
+const store = { status: null, sessions: null, laptops: null, timer: null };
+
+/** A laptop as the last list of sessions saw it; null for one it does not know. */
+const laptopOf = (id) => (store.laptops ?? []).find((l) => l.id === id) ?? null;
+const isConnected = (laptop) => laptop !== null && laptop !== undefined && laptopOf(laptop.id)?.connected === true;
+/** Where a row is, in words: its laptop's name, or the server and the laptop it came from. */
+const placeOf = (row) => (row.where === 'server' ? (row.from ? `server · from ${row.from.name}` : 'server') : (row.laptop?.name ?? 'laptop'));
+/** The laptop a session here goes back to, in words. */
+const backTo = (row) => row.from?.name ?? 'its laptop';
+/** Whether a bring-back can reach that laptop now; one without a record goes to the connected laptop that lists it. */
+const backOnline = (row) => (row.from ? isConnected(row.from) : (store.laptops ?? []).some((l) => l.connected));
 
 async function refreshStatus() {
   const r = await api('GET', '/api/status');
@@ -98,7 +108,7 @@ async function refreshSessions() {
   const r = await api('GET', '/api/sessions');
   if (!r.json.ok) return;
   store.sessions = r.json.sessions;
-  store.laptop = r.json.laptop;
+  store.laptops = r.json.laptops;
 }
 
 function renderStatus() {
@@ -109,7 +119,7 @@ function renderStatus() {
   const login = s.claude.claude === null ? ['bad', 'claude not installed'] : s.claude.login.state === 'signed-in' ? ['ok', 'Claude signed in'] : s.claude.login.state === 'expired' ? ['warn', 'Claude login expired'] : ['warn', 'Claude not signed in'];
   box.replaceChildren(
     el('div', {}, el('span', { class: `dot ${login[0]}` }), login[1]),
-    el('div', {}, el('span', { class: `dot ${s.laptop.connected ? 'ok' : 'off'}` }), s.laptop.connected ? 'laptop connected' : 'laptop not connected'),
+    ...(s.laptops.length === 0 ? [el('div', {}, el('span', { class: 'dot off' }), 'no laptop yet')] : s.laptops.map((l) => el('div', {}, el('span', { class: `dot ${l.connected ? 'ok' : 'off'}` }), `${l.name} ${l.connected ? 'connected' : 'not connected'}`))),
   );
 }
 
@@ -129,13 +139,29 @@ function layout(active, ...content) {
   renderStatus();
 }
 
-function offlineBanner() {
-  if (store.laptop === null || store.laptop.connected) return null;
-  const listed = store.laptop.cachedAt ? `its sessions are as it listed them at ${new Date(store.laptop.cachedAt).toLocaleTimeString()}` : 'only sessions on the server are listed';
-  return el('div', { class: 'banner' }, `The laptop is not connected: ${listed}. On the laptop run `, el('code', {}, 'npx cchand connect --to <this server>'), '.');
+const CONNECT = 'npx cchand connect --to <this server>';
+
+/** One banner for each laptop away, or one saying none has connected yet. */
+function offlineBanners() {
+  if (store.laptops === null) return [];
+  if (store.laptops.length === 0) return [el('div', { class: 'banner' }, 'No laptop has connected yet. On a laptop run ', el('code', {}, CONNECT), '.')];
+  return store.laptops
+    .filter((l) => !l.connected)
+    .map((l) => {
+      const listed = l.cachedAt ? `its sessions are as it listed them at ${new Date(l.cachedAt).toLocaleTimeString()}` : 'its sessions are not listed';
+      return el('div', { class: 'banner' }, `${l.name} is not connected: ${listed}. On it run `, el('code', {}, CONNECT), '.');
+    });
 }
 
 let sessionsTab = 'all';
+
+/** The tabs: all, each laptop by its name, the server. A laptop's tab is its id. */
+const tabKeys = () => ['all', ...(store.laptops ?? []).map((l) => l.id), 'server'];
+const tabLabel = (t) => (t === 'all' ? 'All' : t === 'server' ? 'Server' : (laptopOf(t)?.name ?? t));
+function shownRows() {
+  if (!tabKeys().includes(sessionsTab)) sessionsTab = 'all';
+  return (store.sessions ?? []).filter((r) => sessionsTab === 'all' || (sessionsTab === 'server' ? r.where === 'server' : r.where === 'laptop' && r.laptop?.id === sessionsTab));
+}
 
 function actionsFor(row) {
   if (row.where === 'server') {
@@ -147,10 +173,8 @@ function actionsFor(row) {
 }
 
 function sessionsView() {
-  const rows = (store.sessions ?? []).filter((r) => sessionsTab === 'all' || r.where === sessionsTab);
-  const tabs = ['all', 'laptop', 'server'].map((t) =>
-    el('button', { class: `tab ${t === sessionsTab ? 'on' : ''}`, onclick: () => ((sessionsTab = t), render()) }, t[0].toUpperCase() + t.slice(1)),
-  );
+  const rows = shownRows();
+  const tabs = tabKeys().map((t) => el('button', { class: `tab ${t === sessionsTab ? 'on' : ''}`, onclick: () => ((sessionsTab = t), render()) }, tabLabel(t)));
   const table =
     store.sessions === null
       ? el('p', { class: 'muted' }, 'Loading…')
@@ -169,7 +193,7 @@ function sessionsView() {
                   {},
                   el('td', {}, el('div', { class: 'mono' }, short(r.id)), r.question ? el('div', { class: 'question' }, r.question) : null),
                   el('td', { title: r.cwd ?? '' }, r.project ?? '—'),
-                  el('td', {}, r.where),
+                  el('td', {}, placeOf(r)),
                   el('td', {}, el('span', { class: `badge ${r.state}` }, STATE_LABEL[r.state] ?? r.state)),
                   el('td', { class: 'muted' }, ago(r.updatedAt)),
                   el('td', { class: 'actions' }, actionsFor(r)),
@@ -177,7 +201,7 @@ function sessionsView() {
               ),
             ),
           );
-  layout('#/sessions', el('h1', {}, 'Sessions'), offlineBanner(), el('div', { class: 'tabs' }, tabs), table);
+  layout('#/sessions', el('h1', {}, 'Sessions'), ...offlineBanners(), el('div', { class: 'tabs' }, tabs), table);
 }
 
 function card(row) {
@@ -186,7 +210,7 @@ function card(row) {
     'div',
     { class: `card ${waiting ? 'waiting' : ''}` },
     el('div', { class: 'title' }, row.project ?? short(row.id)),
-    el('div', { class: 'muted small' }, `${short(row.id)} · ${ago(row.updatedAt)}`),
+    el('div', { class: 'muted small' }, `${short(row.id)} · ${row.from ? `from ${row.from.name} · ` : ''}${ago(row.updatedAt)}`),
     row.question ? el('p', {}, row.question) : null,
     el('div', { class: 'row' }, waiting ? el('button', { onclick: () => (location.hash = `#/session/${row.id}`) }, 'Reply…') : null, el('button', { class: 'ghost', onclick: () => (location.hash = `#/session/${row.id}`) }, 'Open')),
   );
@@ -246,7 +270,7 @@ function sessionView(id) {
     form,
     error,
     el('p', { class: 'muted small' }, 'Typed into the session as one line, then Enter. To choose in a menu, join it: ', el('code', {}, `tmux attach -t =cchand-${id}`)),
-    el('div', { class: 'row' }, row ? el('button', { onclick: () => bringBackDialog(row) }, 'Bring back to the laptop') : null),
+    el('div', { class: 'row' }, row ? el('button', { onclick: () => bringBackDialog(row) }, `Bring back to ${backTo(row)}`) : null),
   );
   void loadPane();
   paneTimer = setInterval(() => void loadPane(), 3000);
@@ -265,14 +289,14 @@ function check(ok, text, detail) {
 
 function sendDialog(row) {
   const ready = store.status?.claude.ready === true;
-  const connected = store.laptop?.connected === true;
+  const connected = isConnected(row.laptop);
   const m = modal(
-    el('h2', {}, `Send ${row.project ?? short(row.id)} to the server`),
+    el('h2', {}, `Send ${row.project ?? short(row.id)} from ${row.laptop.name} to the server`),
     el(
       'ul',
       { class: 'checks' },
-      check(row.state !== 'active', 'Not active on the laptop', row.state === 'active' ? 'Claude is writing it; wait until it stops.' : null),
-      check(connected, 'Laptop connected'),
+      check(row.state !== 'active', `Not active on ${row.laptop.name}`, row.state === 'active' ? 'Claude is writing it; wait until it stops.' : null),
+      check(connected, `${row.laptop.name} connected`),
       check(ready, 'Server ready: claude installed and signed in', ready ? null : 'Settings → Claude account'),
       check(null, 'Unsaved work goes as a WIP commit; a credential in it stops the send and is named by file and kind'),
     ),
@@ -285,13 +309,13 @@ function sendDialog(row) {
 const WRITING_HINT = 'It wrote to the session in the last two minutes: bring it back once that settles.';
 
 function bringBackDialog(row) {
-  const connected = store.laptop?.connected === true;
+  const connected = backOnline(row);
   const m = modal(
-    el('h2', {}, `Bring ${row.project ?? short(row.id)} back to the laptop`),
+    el('h2', {}, `Bring ${row.project ?? short(row.id)} back to ${backTo(row)}`),
     el(
       'ul',
       { class: 'checks' },
-      check(connected, 'Laptop connected'),
+      check(connected, row.from ? `${row.from.name} connected` : 'A laptop that has it connected'),
       check(!row.writing, row.writing ? 'Claude is writing it' : 'Claude is not writing it', row.writing ? WRITING_HINT : null),
       check(null, "Claude stops on the server; its work comes as the branch handoff/<id>, your checkout untouched"),
       check(null, 'If the laptop copy was written meanwhile, both are kept: the server copy goes on under a new id'),
@@ -301,7 +325,7 @@ function bringBackDialog(row) {
 }
 
 async function start(kind, row, m) {
-  const r = await api('POST', kind === 'send' ? '/api/send' : '/api/bring-back', { id: row.id });
+  const r = await api('POST', kind === 'send' ? '/api/send' : '/api/bring-back', { id: row.id, laptop: row.laptop?.id });
   if (!r.json.ok && r.json.job === undefined) {
     m.box.append(el('p', { class: 'error' }, r.json.message));
     return;
@@ -336,7 +360,7 @@ async function follow(job, row, m) {
     }
     job = r.json.job;
   }
-  m.box.querySelector('h2').textContent = job.state === 'done' ? (job.kind === 'send' ? 'Sent' : 'Back on the laptop') : 'Stopped';
+  m.box.querySelector('h2').textContent = job.state === 'done' ? (job.kind === 'send' ? 'Sent' : `Back on ${job.result.laptop?.name ?? 'the laptop'}`) : 'Stopped';
   if (job.state === 'failed') {
     end.append(el('p', { class: 'error' }, job.failure.message));
     if (job.failure.findings) end.append(el('ul', { class: 'findings' }, job.failure.findings.map((f) => el('li', {}, el('code', {}, `${f.file}${f.line === null ? '' : `:${f.line}`}`), ` ${f.what}`))));
@@ -405,7 +429,7 @@ const NOTICES = [
   ['finished', 'Claude finished'],
   ['moved', 'A session handed over or brought back, and conflicts'],
   ['login', 'Claude’s sign-in on the server expired'],
-  ['laptop', 'The laptop connected or went away'],
+  ['laptop', 'A laptop connected or went away'],
 ];
 
 function noticesBox(t) {
@@ -593,15 +617,19 @@ function phoneLayout({ title, sub, back, gear = false, action, body }) {
   app.replaceChildren(...[el('div', { class: 'phone' }, bar, el('section', { class: 'pbody' }, ...body)), main].filter((n) => n !== null));
 }
 
-function phoneBanner() {
-  const l = store.laptop;
-  if (l === null || l.connected) return null;
-  const since = l.cachedAt ? new Date(l.cachedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null;
-  return el('div', { class: 'pbanner' }, el('span', { class: 'dot warn' }), since ? `Laptop offline since ${since} · its sessions are cached` : 'Laptop not connected: run npx cchand connect on it');
+function phoneBanners() {
+  if (store.laptops === null) return [];
+  if (store.laptops.length === 0) return [el('div', { class: 'pbanner' }, el('span', { class: 'dot warn' }), 'No laptop yet: run npx cchand connect on one')];
+  return store.laptops
+    .filter((l) => !l.connected)
+    .map((l) => {
+      const since = l.cachedAt ? new Date(l.cachedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null;
+      return el('div', { class: 'pbanner' }, el('span', { class: 'dot warn' }), since ? `${l.name} offline since ${since} · its sessions are cached` : `${l.name} not connected: run npx cchand connect on it`);
+    });
 }
 
 function phoneCard(row) {
-  const go = row.where === 'server' ? `#/session/${row.id}` : row.state === 'handed' || !can('POST /api/send') ? null : `#/send/${row.id}`;
+  const go = row.where === 'server' ? `#/session/${row.id}` : row.state === 'handed' || !can('POST /api/send') ? null : `#/send/${row.id}/${row.laptop.id}`;
   return el(
     go ? 'a' : 'div',
     { class: `pcard ${row.state === 'waiting' ? 'waiting' : ''}`, href: go },
@@ -609,7 +637,7 @@ function phoneCard(row) {
       'div',
       { class: 'pcard-main' },
       el('div', { class: 'title' }, row.project ?? short(row.id)),
-      el('div', { class: 'muted small' }, `${short(row.id)} · ${row.where === 'server' ? 'server' : 'laptop'} · ${ago(row.updatedAt)}`),
+      el('div', { class: 'muted small' }, `${short(row.id)} · ${placeOf(row)} · ${ago(row.updatedAt)}`),
       row.question ? el('div', { class: 'question' }, row.question) : null,
       el('span', { class: `badge ${row.state}` }, row.state === 'handed' ? `on ${row.handedTo ?? 'a server'}` : (STATE_LABEL[row.state] ?? row.state)),
     ),
@@ -618,26 +646,31 @@ function phoneCard(row) {
 }
 
 function phoneSessions() {
-  const rows = (store.sessions ?? []).filter((r) => sessionsTab === 'all' || r.where === sessionsTab);
-  const tabs = el('div', { class: 'seg' }, ...['all', 'laptop', 'server'].map((t) => el('button', { class: t === sessionsTab ? 'on' : '', onclick: () => ((sessionsTab = t), render()) }, t[0].toUpperCase() + t.slice(1))));
+  const rows = shownRows();
+  const tabs = el('div', { class: 'seg' }, ...tabKeys().map((t) => el('button', { class: t === sessionsTab ? 'on' : '', onclick: () => ((sessionsTab = t), render()) }, tabLabel(t))));
   const list = store.sessions === null ? [el('p', { class: 'muted' }, 'Loading…')] : rows.length === 0 ? [el('p', { class: 'muted' }, 'No sessions here.')] : rows.map(phoneCard);
   const sendable = (store.sessions ?? []).filter((r) => r.where === 'laptop' && r.state === 'idle');
   phoneLayout({
     title: 'cchand',
     sub: store.status ? (store.status.claude.ready ? 'server ready' : 'server: Claude not signed in') : null,
     gear: true,
-    body: [tabs, phoneBanner(), ...list],
+    body: [tabs, ...phoneBanners(), ...list],
     action: can('POST /api/send') ? { label: 'Send a session…', disabled: sendable.length === 0, onclick: () => (location.hash = '#/send') } : null,
   });
 }
 
 function phonePick() {
   const sendable = (store.sessions ?? []).filter((r) => r.where === 'laptop' && r.state === 'idle');
+  const groups = (store.laptops ?? []).map((l) => [l, sendable.filter((r) => r.laptop?.id === l.id)]).filter(([, rows]) => rows.length > 0);
   phoneLayout({
     title: 'Send a session',
-    sub: 'from the laptop to the server',
+    sub: 'from a laptop to the server',
     back: '#/sessions',
-    body: [phoneBanner(), sendable.length === 0 ? el('p', { class: 'muted' }, 'No session on the laptop can go now: an active one waits until Claude stops writing it.') : null, ...sendable.map(phoneCard)],
+    body: [
+      ...phoneBanners(),
+      sendable.length === 0 ? el('p', { class: 'muted' }, 'No session on a laptop can go now: an active one waits until Claude stops writing it.') : null,
+      ...groups.flatMap(([l, rows]) => [el('h3', {}, l.connected ? l.name : `${l.name} · offline`), ...rows.map(phoneCard)]),
+    ],
   });
 }
 
@@ -657,20 +690,21 @@ function phoneJob(kind, row) {
   };
 }
 
-function phoneSend(id) {
-  const row = (store.sessions ?? []).find((r) => r.id === id && r.where === 'laptop');
-  if (!row) return phoneLayout({ title: 'Send', back: '#/sessions', body: [el('p', { class: 'muted' }, 'This session is not on the laptop’s list now.')] });
+function phoneSend(id, laptopId) {
+  const row = (store.sessions ?? []).find((r) => r.id === id && r.where === 'laptop' && r.laptop?.id === laptopId);
+  if (!row) return phoneLayout({ title: 'Send', back: '#/sessions', body: [el('p', { class: 'muted' }, 'This session is not on that laptop’s list now.')] });
   const ready = store.status?.claude.ready === true;
-  const connected = store.laptop?.connected === true;
+  const connected = isConnected(row.laptop);
   const idle = row.state === 'idle';
-  const blocker = !connected ? 'Laptop not connected' : !idle ? 'Claude is writing it' : !ready ? 'Sign in Claude on the server first' : null;
+  const name = row.laptop.name;
+  const blocker = !connected ? `${name} not connected` : !idle ? 'Claude is writing it' : !ready ? 'Sign in Claude on the server first' : null;
   phoneLayout({
     title: 'Send to the server',
-    sub: row.project ?? short(row.id),
+    sub: `${row.project ?? short(row.id)} · from ${name}`,
     back: '#/sessions',
     body: [
       phoneCheck(idle, idle ? 'Session is not active' : 'Claude is writing it', `last write ${ago(row.updatedAt)}`),
-      phoneCheck(connected, connected ? 'Laptop connected' : 'Laptop not connected', connected ? null : 'run npx cchand connect on it'),
+      phoneCheck(connected, connected ? `${name} connected` : `${name} not connected`, connected ? null : 'run npx cchand connect on it'),
       phoneCheck(ready, ready ? 'Server ready' : 'Server not ready', ready ? 'Claude signed in' : 'Settings → Manage account'),
       phoneCheck(null, 'Unsaved work and secrets', 'checked as it goes: unsaved work as a WIP commit; a credential stops it, named by file and kind'),
       phoneCheck(null, 'Settings', 'by an allowlist: no credentials, MCP tokens or .env'),
@@ -683,7 +717,7 @@ function phoneSend(id) {
 function phoneBringBack(id) {
   const row = (store.sessions ?? []).find((r) => r.id === id && r.where === 'server');
   if (!row) return phoneLayout({ title: 'Bring back', back: '#/sessions', body: [el('p', { class: 'muted' }, 'This session does not run on the server.')] });
-  const connected = store.laptop?.connected === true;
+  const connected = backOnline(row);
   const changed = el('div', { class: 'pcard static' }, el('div', { class: 'title' }, 'Changed on the server'), el('p', { class: 'muted small' }, 'Loading…'));
   const status = { A: 'A', M: 'M', D: 'D', T: 'M', '?': 'A' };
   void api('GET', `/api/changes?id=${encodeURIComponent(id)}`).then((r) => {
@@ -707,12 +741,12 @@ function phoneBringBack(id) {
     back: `#/session/${id}`,
     body: [
       changed,
-      phoneCheck(connected, connected ? 'Laptop connected' : 'Laptop not connected', connected ? null : 'run npx cchand connect on it'),
+      phoneCheck(connected, `${row.from ? row.from.name : 'A laptop that has it'} ${connected ? 'connected' : 'not connected'}`, connected ? null : 'run npx cchand connect on it'),
       phoneCheck(!row.writing, row.writing ? 'Claude is writing it' : 'Claude is not writing it', row.writing ? WRITING_HINT : null),
       phoneCheck(null, 'If the laptop copy changed too', 'both are kept: the laptop’s as it is, the server’s goes on as a new session'),
       el('p', { class: 'muted small' }, 'The code comes as the branch handoff/<id>; your checkout is untouched. Your old transcript is kept as a backup.'),
     ],
-    action: { label: connected ? 'Bring back' : 'Laptop not connected', disabled: !connected || !can('POST /api/bring-back'), onclick: phoneJob('bring-back', row) },
+    action: { label: connected ? `Bring back to ${backTo(row)}` : `${row.from ? row.from.name : 'Its laptop'} not connected`, disabled: !connected || !can('POST /api/bring-back'), onclick: phoneJob('bring-back', row) },
   });
 }
 
@@ -773,8 +807,8 @@ function phoneSession(id) {
       el('div', { class: `asks ${waiting ? 'on' : ''}` }, waiting ? el('div', { class: 'who' }, 'Claude asks') : null, row?.question ? el('p', {}, row.question) : null, el('form', { onsubmit: (e) => (e.preventDefault(), void reply()) }, input)),
       error,
       el('hr'),
-      can('POST /api/bring-back') ? el('a', { class: 'link', href: `#/bring-back/${id}` }, 'Bring back to laptop') : null,
-      el('div', { class: 'muted small' }, 'Stop and send it to the laptop when it is online'),
+      can('POST /api/bring-back') ? el('a', { class: 'link', href: `#/bring-back/${id}` }, `Bring back to ${row ? backTo(row) : 'its laptop'}`) : null,
+      el('div', { class: 'muted small' }, 'Stop and send it to its laptop when that is online'),
       can('POST /api/stop') && row?.state !== 'stopped' ? stop : null,
     ],
     action: can('POST /api/reply') ? { label: 'Send reply', onclick: () => void reply() } : null,
@@ -817,8 +851,10 @@ async function phoneSettings() {
   const body = [
     el('h3', {}, 'Server'),
     el('div', { class: 'pcard static' }, el('div', { class: 'title' }, el('span', { class: `dot ${s?.claude.ready ? 'ok' : 'warn'}` }), 'This server · online'), el('div', { class: 'muted small' }, claude), can('POST /api/claude/login') ? el('a', { class: 'link', href: '#/claude' }, 'Manage account ›') : null),
-    el('h3', {}, 'Laptop'),
-    el('div', { class: 'pcard static' }, el('div', { class: 'title' }, el('span', { class: `dot ${s?.laptop.connected ? 'ok' : 'off'}` }), s?.laptop.connected ? 'Laptop · connected' : 'Laptop · offline'), s?.laptop.connected ? null : el('div', { class: 'muted small' }, 'Connect with ', el('code', {}, 'npx cchand connect'), ' on the laptop')),
+    el('h3', {}, 'Laptops'),
+    ...(s === null || s.laptops.length === 0
+      ? [el('div', { class: 'pcard static' }, el('div', { class: 'title' }, el('span', { class: 'dot off' }), 'No laptop yet'), el('div', { class: 'muted small' }, 'Connect one with ', el('code', {}, 'npx cchand connect'), ' on it'))]
+      : s.laptops.map((l) => el('div', { class: 'pcard static' }, el('div', { class: 'title' }, el('span', { class: `dot ${l.connected ? 'ok' : 'off'}` }), `${l.name} · ${l.connected ? 'connected' : 'offline'}`)))),
   ];
   if (t?.paired) body.push(el('h3', {}, 'Notify me in this chat'), phoneSwitch(t));
   if (me.json.via === 'telegram') {
@@ -871,11 +907,12 @@ function render() {
   for (const open of document.querySelectorAll('.backdrop')) open.remove();
   document.body.classList.toggle('phone-mode', phone());
   const hash = location.hash || '#/sessions';
-  const [, page, id] = /^#\/(session|send|bring-back)\/([0-9a-f-]{36})$/.exec(hash) ?? [];
-  const row = (store.sessions ?? []).find((r) => r.id === id);
+  // A send names the laptop too: a session can be on more than one.
+  const [, page, id, laptopId] = /^#\/(session|send|bring-back)\/([0-9a-f-]{36})(?:\/([0-9a-f-]{36}))?$/.exec(hash) ?? [];
+  const row = (store.sessions ?? []).find((r) => r.id === id && (laptopId === undefined || r.laptop?.id === laptopId));
   if (phone()) {
     if (page === 'session') return phoneSession(id);
-    if (page === 'send') return phoneSend(id);
+    if (page === 'send') return phoneSend(id, laptopId);
     if (page === 'bring-back') return phoneBringBack(id);
     if (hash === '#/send') return phonePick();
     if (hash === '#/settings') return void phoneSettings();
@@ -887,8 +924,8 @@ function render() {
   if (hash === '#/settings' || hash === '#/claude') return void settingsView();
   sessionsView();
   // The phone's pages for a send or a bring-back are the desktop's dialogs.
-  if (page === 'send' && row) sendDialog(row);
-  if (page === 'bring-back' && row) bringBackDialog(row);
+  if (page === 'send' && row?.where === 'laptop') sendDialog(row);
+  if (page === 'bring-back' && row?.where === 'server') bringBackDialog(row);
 }
 
 async function reload() {

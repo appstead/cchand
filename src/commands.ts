@@ -7,7 +7,7 @@ import { localRunner } from './exec.js';
 import { handoffsIn, isHost, readHandoff } from './handoff.js';
 import { pullSession, pushSession, type Failure } from './laptop.js';
 import { ensureLaptop, MAX_NAME, parseLaptopId, parseLaptopName, renameLaptop, type Laptop } from './laptop-id.js';
-import { currentLaptop, helloLaptop, recordOrigin } from './laptops.js';
+import { connectedLaptops, helloLaptop, knownLaptops, recordOrigin } from './laptops.js';
 import { takeLock } from './lock.js';
 import { shellQuote, sshRemote } from './remote.js';
 import { accept, release, releaseDone } from './server.js';
@@ -20,7 +20,7 @@ import { serveWeb, TUNNEL_LISTEN, type WebServers } from './web.js';
 import { TunnelControl, tunnelRoutes } from './web-tunnel.js';
 import { BotControl, telegramRoutes } from './web-telegram.js';
 import { MiniAppSessions } from './web-miniapp.js';
-import { laptopNotice, loginNotice, Notifier, type Notice } from './notify.js';
+import { laptopNotices, loginNotice, Notifier, type Notice } from './notify.js';
 import { listening, Watch } from './watch.js';
 import { checkReadiness } from './readiness.js';
 import { findOnPath } from './tunnel.js';
@@ -253,12 +253,6 @@ export function isPrivateListen(address: string): boolean {
 
 const stateOf = (io: Io): string => path.join(io.home, '.cchand');
 
-/** Whether the tunnel of the laptop connected last is up. */
-async function laptopUp(home: string): Promise<boolean> {
-  const laptop = await currentLaptop({ home });
-  return laptop !== null && (await listening(serverPaths(home).laptopSocket(laptop.id)));
-}
-
 const codeLine = (code: string): string => `Pairing code: ${code} (one browser, within ${PAIRING_TTL_MS / 60_000} minutes)\n`;
 
 /** Runs the web UI until Ctrl-C, and prints a pairing code for the first browser. */
@@ -300,7 +294,15 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
   await notifier.start();
   const watches = [
     new Watch({ probe: async () => (await checkReadiness({ runner: claudeRunnerFor(io.home), nowMs: Date.now() })).login.state, everyMs: 10 * 60_000, onChange: (c) => tell(loginNotice(c)), log }),
-    new Watch({ probe: () => laptopUp(io.home), everyMs: 30_000, settle: 2, onChange: (c) => tell(laptopNotice(c)), log }),
+    new Watch({
+      probe: () => connectedLaptops({ home: io.home }),
+      everyMs: 30_000,
+      settle: 2,
+      onChange: async (c) => {
+        for (const notice of laptopNotices({ ...c, laptops: await knownLaptops({ home: io.home }) })) await tell(notice);
+      },
+      log,
+    }),
   ];
   for (const w of watches) w.start();
   io.out(`cchand UI: http://${shown}:${port}\n`);

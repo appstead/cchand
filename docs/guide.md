@@ -209,9 +209,10 @@ What the server can do through it is narrow: list your sessions, take the one yo
 `~/.cchand/client.log` on the laptop.
 
 If the laptop sleeps or the network drops, `connect` reconnects by itself. While the laptop is away, the UI shows the
-last list it saw and marks the laptop **offline**; sessions already on the server keep running.
+last list it saw and marks the laptop **offline**; sessions already on the server keep running. With several laptops,
+each has its own line at the bottom left, its own tab in **Sessions**, and its own banner while it is away.
 
-**Check:** the page's bottom left says **laptop connected**, and **Sessions** lists your laptop's sessions.
+**Check:** the page's bottom left says **<name> connected**, and **Sessions** lists your laptop's sessions.
 
 ## 7. Send a session to the server
 
@@ -269,7 +270,8 @@ On the server the session's code lives in its own git worktree, `~/.cchand/work/
 
 ## 9. Bring it back to the laptop
 
-The laptop must be connected (part 6). Open the session and press **Bring back to the laptop** (or **Bring back** in
+The laptop it came from must be connected (part 6): a session goes back to the laptop that sent it, named on its row
+(**from <name>**). Open the session and press **Bring back to <name>** (or **Bring back** in
 **Server**). Steps: checking the laptop is connected, stopping Claude and saving the server's work, giving the code
 and the transcript to the laptop, cleaning up on the server.
 
@@ -355,7 +357,7 @@ After pairing, Settings shows the switches:
 | Claude finished | ✅ Claude finished · *project* | on |
 | A session handed over or brought back, and conflicts | ➡️ Handed to the server · ⬅️ Back on the laptop · ⚠️ Conflict on return | on |
 | Claude's sign-in on the server expired | 🔑 Claude's sign-in on the server ended | on |
-| The laptop connected or went away | 💻 The laptop connected / went away | off |
+| A laptop connected or went away | 💻 <name> connected / went away | off |
 
 Messages about a session carry an **Open** button that opens it in the Mini App.
 
@@ -457,7 +459,7 @@ Logs:
 | `… is not in a git repository` / no commits / detached HEAD | Only sessions of a git repository with a commit, on a branch, can go. `git init && git commit`, or `git switch <branch>`. |
 | The send stops on credentials, naming a file | Remove the credential from the uncommitted work (or move it to an ignored `.env`), then send again. |
 | `… cannot take a session yet` / **Claude not signed in** | Sign in on the server (part 3 or the UI's Claude login). |
-| **Laptop offline** | `cchand connect --to myserver` is not running, or the laptop is asleep. |
+| **<name> is not connected** | `cchand connect --to myserver` is not running on that laptop, or it is asleep. |
 | **Claude shows a screen cchand did not recognize** | Claude asks something cchand does not answer on its own. Join with `ssh -t myserver tmux attach-session -t =cchand-<id>`, answer it, detach with Ctrl-b d. |
 | The page on localhost asks to pair again | The cookie was lost, or another local page on `localhost` replaced it (cookies are per host, not per port). `ssh myserver 'cchand pair'` and pair again. |
 | Settings: **another process polls this bot** | Another program uses the same bot token. Stop it, or make cchand its own bot, then restart the UI. |

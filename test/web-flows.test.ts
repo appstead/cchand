@@ -73,8 +73,8 @@ async function ended(routes: Routes, jobId: string): Promise<Job> {
 }
 
 /** Starts a send and waits for its job to end. */
-async function send(routes: Routes): Promise<Job> {
-  const started = await call({ routes, key: 'POST /api/send', body: { id } });
+async function send(routes: Routes, laptop: string = MAC.id): Promise<Job> {
+  const started = await call({ routes, key: 'POST /api/send', body: { id, laptop } });
   assert.equal(started.status, 202, JSON.stringify(started.body));
   return ended(routes, (started.body as { job: Job }).job.id);
 }
@@ -150,13 +150,46 @@ test('send: a server where Claude is not signed in asks nothing of the laptop', 
   }
 });
 
+test('send: from the laptop named only; one not connected, or never seen here, sends nothing', async () => {
+  const s = await setup();
+  try {
+    await helloLaptop({ home: s.home, laptop: LINUX, nowMs: NOW + 1000 }); // connected last, but nothing listens behind it
+    const away = await send(s.routes, LINUX.id);
+    assert.deepEqual([away.state, away.failure?.reason], ['failed', 'not_connected']);
+    const stranger = await send(s.routes, '00000000-0000-4000-8000-000000000000');
+    assert.deepEqual([stranger.state, stranger.failure?.reason], ['failed', 'unknown_laptop']);
+    assert.ok(!fs.existsSync(serverPaths(s.home).workOf(id)));
+    assert.equal(fs.existsSync(path.join(s.l.stateDir, 'client.log')), false, 'the laptop that has the session was asked nothing');
+
+    const sent = await send(s.routes, MAC.id);
+    assert.equal(sent.state, 'done', JSON.stringify(sent.failure));
+  } finally {
+    await s.close();
+  }
+});
+
+test('bring back: a session with no record of its laptop goes to the connected one that lists it as handed off', async () => {
+  const s = await setup();
+  try {
+    const sent = await send(s.routes);
+    workOnServer({ home: s.home, cwd: String(sent.result?.['cwd']), n: 3 });
+    fs.rmSync(serverPaths(s.home).originOf(id)); // as sent by a cchand from before laptops had ids
+    await helloLaptop({ home: s.home, laptop: LINUX, nowMs: NOW + 1000 });
+    const job = await bringBack(s.routes);
+    assert.equal(job.state, 'done', JSON.stringify(job.failure));
+    assert.deepEqual(job.result?.['laptop'], MAC);
+  } finally {
+    await s.close();
+  }
+});
+
 test('send: one job per session at a time, and a session named by its id only', async () => {
   const s = await setup();
   try {
-    const first = await call({ routes: s.routes, key: 'POST /api/send', body: { id } });
-    const second = await call({ routes: s.routes, key: 'POST /api/send', body: { id } });
+    const first = await call({ routes: s.routes, key: 'POST /api/send', body: { id, laptop: MAC.id } });
+    const second = await call({ routes: s.routes, key: 'POST /api/send', body: { id, laptop: MAC.id } });
     assert.deepEqual([first.status, second.status, (second.body as { reason: string }).reason], [202, 409, 'busy']);
-    for (const body of [null, {}, { id: '../etc' }, { id: 5 }]) assert.equal((await call({ routes: s.routes, key: 'POST /api/send', body })).status, 400);
+    for (const body of [null, {}, { id: '../etc', laptop: MAC.id }, { id: 5 }, { id }, { id, laptop: '../mac' }]) assert.equal((await call({ routes: s.routes, key: 'POST /api/send', body })).status, 400);
     await ended(s.routes, (first.body as { job: Job }).job.id);
   } finally {
     await s.close();
@@ -202,7 +235,7 @@ test('bring back: the transcript and the server\'s work reach the laptop, and th
     assert.equal((await call({ routes: s.routes, key: 'GET /api/changes', query: 'id=00000000-0000-4000-8000-000000000000' })).status, 404, 'not a session here');
     const job = await bringBack(s.routes);
     assert.equal(job.state, 'done', JSON.stringify(job.failure));
-    assert.deepEqual(job.result, { outcome: 'updated', forkId: null, branch: `handoff/${id}`, writtenHereAfterHandoff: false });
+    assert.deepEqual(job.result, { outcome: 'updated', forkId: null, branch: `handoff/${id}`, writtenHereAfterHandoff: false, laptop: MAC });
     assert.match(fs.readFileSync(s.l.transcript, 'utf8'), /"n":3/);
     assert.equal(git(s.l.repo, 'show', `handoff/${id}:pkg/server.txt`), 'from the server');
     assert.equal(await readHandoff({ stateDir: s.l.stateDir, id }), null);
@@ -257,6 +290,7 @@ test('bring back: without the laptop, or while claude writes, nothing is stopped
     await s.close();
     const offline = await bringBack(s.routes);
     assert.deepEqual([offline.state, offline.failure?.reason, offline.steps.map((x) => x.state)], ['failed', 'laptop_offline', ['failed', 'waiting', 'waiting', 'waiting']]);
+    assert.match(offline.failure?.message ?? '', /^mac is not connected/, 'it names the laptop the session goes back to');
     assert.ok(!s.tmux.some((a) => a[0] === 'kill-session'), 'claude was never stopped');
     assert.ok(fs.existsSync(serverPaths(s.home).workOf(id)));
   } finally {

@@ -3,7 +3,7 @@ import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import { appendEvent, eventsFile, eventsSince, type SessionEvent } from '../src/events.js';
-import { laptopNotice, loginNotice, Notifier, noticeOf, type Notice } from '../src/notify.js';
+import { laptopNotice, laptopNotices, loginNotice, Notifier, noticeOf, type Notice } from '../src/notify.js';
 import { listening, Watch } from '../src/watch.js';
 import * as net from 'node:net';
 import { releaseCommand, type Io } from '../src/commands.js';
@@ -15,7 +15,7 @@ import { setBotToken } from '../src/telegram-token.js';
 import { BotControl, telegramRoutes } from '../src/web-telegram.js';
 import type { ApiRequest } from '../src/web.js';
 import { BOT_ID, FakeTelegram } from './fake-telegram.js';
-import { tmp } from './helpers.js';
+import { LINUX, MAC, tmp } from './helpers.js';
 
 const A = parseSessionId('11111111-1111-4111-8111-111111111111') as SessionId;
 const B = parseSessionId('22222222-2222-4222-8222-222222222222') as SessionId;
@@ -150,7 +150,7 @@ test('loginNotice and laptopNotice: only an ended sign-in is told; the laptop bo
   assert.equal(loginNotice({ from: 'signed-in', to: 'expired' })?.query, 'open=settings');
   assert.notEqual(loginNotice({ from: 'signed-in', to: 'signed-out' }), null);
   for (const [from, to] of [['signed-out', 'signed-in'], ['signed-in', 'unknown'], ['unknown', 'expired']] as const) assert.equal(loginNotice({ from, to }), null, `${from} → ${to}`);
-  assert.deepEqual([laptopNotice({ to: true }).kind, laptopNotice({ to: false }).text], ['laptop', '💻 The laptop went away: sessions on the server go on']);
+  assert.deepEqual([laptopNotice({ name: 'mac', to: true }).kind, laptopNotice({ name: 'mac', to: false }).text], ['laptop', '💻 mac went away: sessions on the server go on']);
 });
 
 test('Watch: the first look is no change; a new state counts once it held `settle` looks in a row', async () => {
@@ -174,4 +174,12 @@ test('listening: true while something listens on the socket, false when nothing 
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test('laptopNotices: each laptop that came or went is told by its name; one no longer known by a plain word', () => {
+  const laptops = [MAC, LINUX];
+  assert.deepEqual(laptopNotices({ from: MAC.id, to: LINUX.id, laptops }).map((n) => n.text), ['💻 thinkpad connected', '💻 mac went away: sessions on the server go on']);
+  assert.deepEqual(laptopNotices({ from: '', to: [MAC.id, LINUX.id].sort().join(','), laptops }).length, 2);
+  assert.deepEqual(laptopNotices({ from: MAC.id, to: MAC.id, laptops }), []);
+  assert.deepEqual(laptopNotices({ from: '', to: 'a674947e-59dc-49d6-9e65-d665e9ae4821', laptops: [] }).map((n) => n.text), ['💻 A laptop connected']);
 });
