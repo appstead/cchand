@@ -4,6 +4,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { serveClient } from '../src/connect.js';
+import { helloLaptop } from '../src/laptops.js';
 import { appendEvent, eventsFile, latestEvents } from '../src/events.js';
 import type { Runner } from '../src/exec.js';
 import { serverPaths } from '../src/server-paths.js';
@@ -12,7 +13,7 @@ import { webRoutes } from '../src/web-api.js';
 import { mergeSessions, parseLaptopSessions, serverSessions, serverState, type LaptopSession, type ServerSession } from '../src/web-sessions.js';
 import type { Device } from '../src/web-auth.js';
 import { saidOf, TAIL_MESSAGES } from '../src/transcript-tail.js';
-import { laptopWithSession, sessionLine, tmp } from './helpers.js';
+import { laptopWithSession, LINUX, MAC, serverHome, sessionLine, tmp } from './helpers.js';
 
 const sid = (s: string): SessionId => {
   const id = parseSessionId(s);
@@ -22,6 +23,7 @@ const sid = (s: string): SessionId => {
 const A = sid('a674947e-59dc-49d6-9e65-d665e9ae4821');
 const B = sid('b674947e-59dc-49d6-9e65-d665e9ae4822');
 const C = sid('c674947e-59dc-49d6-9e65-d665e9ae4823');
+const D = sid('d674947e-59dc-49d6-9e65-d665e9ae4824');
 const NOW = Date.UTC(2026, 11, 7, 12);
 const OLD = NOW - 10 * 60_000;
 
@@ -54,7 +56,7 @@ test('latestEvents: the last event of each session; broken lines and a missing f
 
 /** A server home with session `id` handed here: its worktree of repo `app`, its transcript written at `mtimeMs`. */
 function serverWith({ id, mtimeMs }: { id: SessionId; mtimeMs: number }): string {
-  const home = tmp('server-home');
+  const home = serverHome();
   const paths = serverPaths(home);
   fs.mkdirSync(paths.workOf(id), { recursive: true });
   fs.writeFileSync(path.join(paths.workOf(id), '.git'), `gitdir: ${home}/.cchand/repos/app/.git/worktrees/${id}\n`);
@@ -88,27 +90,42 @@ test('serverSessions: written a moment ago it is writing, whether it waits or it
   assert.equal((await serverSessions({ home, runner: tmuxWith([]), nowMs: NOW + 2 * 60_000 }))[0]?.writing, false);
 });
 
-test('mergeSessions: a session here shows once, with the laptop cwd; others by their laptop state, newest first', () => {
-  const laptop: LaptopSession[] = [
+test('mergeSessions: a session here shows once, from the laptop it came from; each laptop\'s others by their state, newest first', () => {
+  const mac: LaptopSession[] = [
     { id: A, cwd: '/Users/u/app', mtimeMs: OLD - 5000, active: false, handedTo: 'droplet' },
     { id: B, cwd: '/Users/u/web', mtimeMs: NOW - 1000, active: true, handedTo: null },
-    { id: C, cwd: null, mtimeMs: OLD - 9000, active: false, handedTo: 'other-host' },
   ];
-  const server: ServerSession[] = [{ id: A, repo: 'app', cwd: '/srv/work', mtimeMs: OLD, state: 'waiting', writing: true, question: 'Go on?' }];
-  assert.deepEqual(mergeSessions({ laptop, server }), [
-    { id: B, where: 'laptop', state: 'active', project: 'web', cwd: '/Users/u/web', updatedAt: new Date(NOW - 1000).toISOString() },
-    { id: A, where: 'server', state: 'waiting', writing: true, project: 'app', cwd: '/Users/u/app', updatedAt: new Date(OLD).toISOString(), question: 'Go on?' },
-    { id: C, where: 'laptop', state: 'handed', project: null, cwd: null, updatedAt: new Date(OLD - 9000).toISOString(), handedTo: 'other-host' },
+  const thinkpad: LaptopSession[] = [{ id: C, cwd: null, mtimeMs: OLD - 9000, active: false, handedTo: 'other-host' }];
+  const server: ServerSession[] = [
+    { id: A, repo: 'app', cwd: '/srv/work', mtimeMs: OLD, state: 'waiting', writing: true, question: 'Go on?' },
+    { id: D, repo: null, cwd: '/srv/api', mtimeMs: OLD - 1000, state: 'idle', writing: false },
+  ];
+  const laptops = [
+    { laptop: MAC, sessions: mac },
+    { laptop: LINUX, sessions: thinkpad },
+  ];
+  assert.deepEqual(mergeSessions({ laptops, server, origins: new Map([[D, { ...LINUX, at: new Date(OLD).toISOString() }]]) }), [
+    { id: B, where: 'laptop', laptop: MAC, state: 'active', project: 'web', cwd: '/Users/u/web', updatedAt: new Date(NOW - 1000).toISOString() },
+    { id: A, where: 'server', from: MAC, state: 'waiting', writing: true, project: 'app', cwd: '/Users/u/app', updatedAt: new Date(OLD).toISOString(), question: 'Go on?' },
+    { id: D, where: 'server', from: LINUX, state: 'idle', writing: false, project: 'api', cwd: '/srv/api', updatedAt: new Date(OLD - 1000).toISOString() },
+    { id: C, where: 'laptop', laptop: LINUX, state: 'handed', project: null, cwd: null, updatedAt: new Date(OLD - 9000).toISOString(), handedTo: 'other-host' },
   ]);
-  assert.deepEqual(mergeSessions({ laptop: null, server }).map((r) => [r.id, r.cwd]), [[A, '/srv/work']]);
+  assert.deepEqual(mergeSessions({ laptops: [], server, origins: new Map() }).map((r) => [r.id, r.cwd, r.from]), [[A, '/srv/work', null], [D, '/srv/api', null]], 'no laptop says where it came from');
+});
+
+test('mergeSessions: a session two laptops list shows once for each of them', () => {
+  const row: LaptopSession = { id: B, cwd: '/w', mtimeMs: OLD, active: false, handedTo: null };
+  const rows = mergeSessions({ laptops: [{ laptop: MAC, sessions: [row] }, { laptop: LINUX, sessions: [row] }], server: [], origins: new Map() });
+  assert.deepEqual(rows.map((r) => [r.id, r.laptop?.name]), [[B, 'mac'], [B, 'thinkpad']]);
 });
 
 const device: Device = { id: 'd', sha256: '0'.repeat(64), name: 'test', pairedAt: new Date(NOW).toISOString() };
 
-test('GET /api/sessions: the laptop through its client and the sessions here; without the tunnel, its last list, marked', async () => {
+test('GET /api/sessions: each laptop through its own client and the sessions here; one away shows its last list, marked', async () => {
   const home = serverWith({ id: B, mtimeMs: OLD });
-  const socket = path.join(home, '.cchand', 'laptop.sock');
-  const routes = webRoutes({ home, runner: tmuxWith([`cchand-${B}`]), claudeRunner: tmuxWith([]), laptopSocket: socket, cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined });
+  const { socket } = await helloLaptop({ home, laptop: MAC, nowMs: NOW });
+  await helloLaptop({ home, laptop: LINUX, nowMs: NOW - 1000 }); // nothing listens behind it
+  const routes = webRoutes({ home, runner: tmuxWith([`cchand-${B}`]), claudeRunner: tmuxWith([]), cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined });
   const call = async () => {
     const route = routes['GET /api/sessions'];
     assert.ok(route);
@@ -116,7 +133,10 @@ test('GET /api/sessions: the laptop through its client and the sessions here; wi
   };
 
   const offline = await call();
-  assert.deepEqual(offline['laptop'], { connected: false, reason: 'not_connected' });
+  assert.deepEqual(offline['laptops'], [
+    { id: MAC.id, name: 'mac', connected: false, reason: 'not_connected' },
+    { id: LINUX.id, name: 'thinkpad', connected: false, reason: 'not_connected' },
+  ]);
   assert.deepEqual((offline['sessions'] as { id: string; state: string }[]).map((s) => [s.id, s.state]), [[B, 'idle']]);
 
   const l = laptopWithSession({ id: A, oldMs: OLD });
@@ -124,13 +144,13 @@ test('GET /api/sessions: the laptop through its client and the sessions here; wi
   const client = await serveClient({ socket, ctx: { claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, nowMs: () => NOW, host: 'droplet', cli: { node: '/n', script: '/s' } } });
   try {
     const online = await call();
-    assert.deepEqual(online['laptop'], { connected: true });
-    assert.deepEqual((online['sessions'] as { id: string; where: string }[]).map((s) => [s.id, s.where]).sort(), [[A, 'laptop'], [B, 'server']]);
+    assert.deepEqual((online['laptops'] as { name: string; connected: boolean }[]).map((x) => [x.name, x.connected]), [['mac', true], ['thinkpad', false]]);
+    assert.deepEqual((online['sessions'] as { id: string; where: string; laptop?: { name: string } }[]).map((s) => [s.id, s.where, s.laptop?.name]).sort(), [[A, 'laptop', 'mac'], [B, 'server', undefined]]);
   } finally {
     await new Promise((resolve) => client.close(resolve));
   }
   const away = await call();
-  assert.deepEqual(away['laptop'], { connected: false, reason: 'not_connected', cachedAt: new Date(NOW).toISOString() }, 'the laptop gone, its last list stays, marked as from then');
+  assert.deepEqual((away['laptops'] as unknown[])[0], { id: MAC.id, name: 'mac', connected: false, reason: 'not_connected', cachedAt: new Date(NOW).toISOString() }, 'the laptop gone, its last list stays, marked as from then');
   assert.deepEqual((away['sessions'] as { id: string }[]).map((s) => s.id).sort(), [A, B]);
 });
 
@@ -144,13 +164,13 @@ test('GET /api/status: Claude here is asked at most every 30 s; the laptop is co
     },
   };
   const home = tmp('server-home');
-  const routes = webRoutes({ home, runner: tmuxWith([]), claudeRunner: claude, laptopSocket: path.join(home, 'none.sock'), cli: { node: '/n', script: '/s' }, nowMs: () => now, log: () => undefined, pause: async () => undefined });
+  const routes = webRoutes({ home, runner: tmuxWith([]), claudeRunner: claude, cli: { node: '/n', script: '/s' }, nowMs: () => now, log: () => undefined, pause: async () => undefined });
   const status = async () => {
     const route = routes['GET /api/status'];
     assert.ok(route);
     return (await route({ method: 'GET', path: '/api/status', query: new URLSearchParams(), body: null, device, via: 'browser' })).body as Record<string, unknown>;
   };
-  assert.deepEqual(await status(), { ok: true, claude: { claude: '2.1.337', login: { state: 'signed-in', expiresAt: null }, ready: true }, laptop: { connected: false } });
+  assert.deepEqual(await status(), { ok: true, claude: { claude: '2.1.337', login: { state: 'signed-in', expiresAt: null }, ready: true }, laptops: [] });
   now += 29_000;
   await status();
   assert.equal(calls, 2);
@@ -181,7 +201,7 @@ test('GET /api/transcript, GET /api/changes and POST /api/stop: only for a sessi
   for (let i = 0; i < TAIL_MESSAGES + 5; i++) fs.appendFileSync(t, `${JSON.stringify({ type: i % 2 ? 'assistant' : 'user', message: { content: `m${i}` } })}\n`);
   const tmux: string[][] = [];
   const runner: Runner = { run: async (_c, args) => (tmux.push([...args]), { code: 0, stdout: '', stderr: '' }) };
-  const routes = webRoutes({ home, runner, claudeRunner: tmuxWith([]), laptopSocket: path.join(home, 'none.sock'), cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined });
+  const routes = webRoutes({ home, runner, claudeRunner: tmuxWith([]), cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined });
   const call = async (key: string, { query = '', body = null }: { query?: string; body?: unknown } = {}) => {
     const route = routes[key];
     assert.ok(route, key);

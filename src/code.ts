@@ -49,19 +49,40 @@ export interface ExportArgs {
   base?: string | null;
 }
 
-/** The commit of the unsaved work, built on a temporary index, or null when nothing is unsaved. */
-async function saveUnsaved({ git, id }: { git: Git; id: SessionId }): Promise<string | null> {
+/** The tree of the checkout as it is, built on a temporary index, or null when nothing is unsaved. */
+async function unsavedTree(git: Git): Promise<string | null> {
   const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cchand-index-'));
   try {
     const env = { GIT_INDEX_FILE: path.join(tmp, 'index') };
     await git.out(['read-tree', 'HEAD'], { env });
     await git.out(['add', '-A', '--', '.'], { env });
     const tree = await git.out(['write-tree'], { env });
-    if (tree === (await git.out(['rev-parse', 'HEAD^{tree}']))) return null;
-    return await git.out(['commit-tree', tree, '-p', 'HEAD', '-m', `wip: the unsaved work of session ${id}, saved to hand it to another machine`], { env: WIP_IDENTITY });
+    return tree === (await git.out(['rev-parse', 'HEAD^{tree}'])) ? null : tree;
   } finally {
     await fs.promises.rm(tmp, { recursive: true, force: true });
   }
+}
+
+/** The commit of the unsaved work, or null when nothing is unsaved. */
+async function saveUnsaved({ git, id }: { git: Git; id: SessionId }): Promise<string | null> {
+  const tree = await unsavedTree(git);
+  if (tree === null) return null;
+  return git.out(['commit-tree', tree, '-p', 'HEAD', '-m', `wip: the unsaved work of session ${id}, saved to hand it to another machine`], { env: WIP_IDENTITY });
+}
+
+export type CodeCheck = { ok: true; branch: string; unsaved: boolean; findings: SecretFinding[] } | { ok: false; reason: Exclude<ExportBlock, 'secrets'> };
+
+/** What `exportCode` would find, without saving or writing anything: whether work is unsaved, and credentials in it. */
+export async function checkCode({ cwd }: { cwd: string }): Promise<CodeCheck> {
+  const inside = await new Git(cwd).run(['rev-parse', '--show-toplevel']);
+  if (inside.code !== 0) return { ok: false, reason: 'not_repo' };
+  const git = new Git(inside.stdout.trim());
+  if ((await git.run(['rev-parse', '--verify', '--quiet', 'HEAD'])).code !== 0) return { ok: false, reason: 'no_commits' };
+  const branch = (await git.run(['symbolic-ref', '--short', '-q', 'HEAD'])).stdout.trim();
+  if (branch === '') return { ok: false, reason: 'detached' };
+  const tree = await unsavedTree(git);
+  const findings = tree === null ? [] : scanDiff(await git.out(['diff', '--no-color', '--no-ext-diff', 'HEAD', tree]));
+  return { ok: true, branch, unsaved: tree !== null, findings };
 }
 
 /** Where the other machine most likely already has history: the branch's upstream, the same branch on origin, else origin's default branch. */

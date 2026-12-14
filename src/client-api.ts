@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import type { Readable } from 'node:stream';
 import { exportCode, importCode } from './code.js';
 import { Git } from './git.js';
+import { remoteOf } from './git-remote.js';
 import { readHandoff, recordHandoff } from './handoff.js';
 import { sha256File } from './hash.js';
 import { cchandCommand, cchandHooks, isCchandGroup } from './hook.js';
@@ -136,7 +137,7 @@ async function getCode(ctx: ClientContext, args: Record<string, unknown>): Promi
       : refuse(409, code.reason, `the code of ${id} cannot go: ${code.reason}`);
   }
   const subdir = (await probe.out(['rev-parse', '--show-prefix'])).replace(/\/$/, '');
-  const meta = { id, repo: path.basename(top.stdout.trim()), subdir, branch: code.branch, head: code.head, base: code.base, bundle: code.bundle !== null };
+  const meta = { id, repo: path.basename(top.stdout.trim()), subdir, branch: code.branch, head: code.head, base: code.base, bundle: code.bundle !== null, remote: await remoteOf(top.stdout.trim()) };
   return { kind: 'parcel', meta, dir, paths: code.bundle === null ? [] : [BUNDLE] };
 }
 

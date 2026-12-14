@@ -82,7 +82,7 @@ test('POST /api/claude/login/code: Claude is asked afresh, not from the 30 s ans
   const claude: Runner = { run: async (_c, args) => (args[0] === '--version' ? { code: 0, stdout: '2.1.337\n', stderr: '' } : { code: signedIn ? 0 : 1, stdout: JSON.stringify({ loggedIn: signedIn }), stderr: '' }) };
   const t = fakeTmux();
   const home = tmp('server-home');
-  const routes = webRoutes({ home, runner: t.runner, claudeRunner: claude, laptopSocket: `${home}/none.sock`, cli: { node: '/n', script: '/s' }, nowMs: () => 0, log: () => undefined, pause });
+  const routes = webRoutes({ home, runner: t.runner, claudeRunner: claude, cli: { node: '/n', script: '/s' }, nowMs: () => 0, log: () => undefined, pause });
   const device: Device = { id: 'd', sha256: '0'.repeat(64), name: 't', pairedAt: '' };
   const call = async (key: string, body: unknown = null) => {
     const route = routes[key];

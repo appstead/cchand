@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import { serveClient } from '../src/connect.js';
 import type { Runner } from '../src/exec.js';
 import { readHandoff } from '../src/handoff.js';
+import { helloLaptop, readOrigin } from '../src/laptops.js';
 import { serverPaths } from '../src/server-paths.js';
 import { parseSessionId } from '../src/session-id.js';
 import type { ApiReply, Routes } from '../src/web.js';
@@ -14,7 +15,7 @@ import { webRoutes } from '../src/web-api.js';
 import type { Device } from '../src/web-auth.js';
 import type { Changes } from '../src/server-changes.js';
 import type { Job } from '../src/web-jobs.js';
-import { git, laptopWithSession, sessionLine, tmp } from './helpers.js';
+import { git, laptopWithSession, LINUX, MAC, serverHome, sessionLine } from './helpers.js';
 
 const parsed = parseSessionId('a674947e-59dc-49d6-9e65-d665e9ae4821');
 assert.ok(parsed);
@@ -37,8 +38,8 @@ interface Setup {
 /** A laptop with a session behind its client, and a server whose tmux is a fake that records what it is asked. */
 async function setup({ claude = signedIn, onStart = () => undefined }: { claude?: Runner; onStart?: (l: ReturnType<typeof laptopWithSession>) => void } = {}): Promise<Setup> {
   const l = laptopWithSession({ id, oldMs: OLD });
-  const home = tmp('server-home');
-  const socket = path.join(home, '.cchand', 'laptop.sock');
+  const home = serverHome();
+  const { socket } = await helloLaptop({ home, laptop: MAC, nowMs: NOW });
   const client = await serveClient({ socket, ctx: { claudeDir: l.claudeDir, stateDir: l.stateDir, home: l.home, nowMs: () => NOW, host: 'droplet', cli: { node: '/n', script: '/s' } } });
   fs.mkdirSync(l.stateDir, { recursive: true });
   const tmux: string[][] = [];
@@ -49,7 +50,7 @@ async function setup({ claude = signedIn, onStart = () => undefined }: { claude?
       return { code: args[0] === 'has-session' || args[0] === 'list-sessions' ? 1 : 0, stdout: '', stderr: '' };
     },
   };
-  const routes = webRoutes({ home, runner, claudeRunner: claude, laptopSocket: socket, cli: { node: '/usr/bin/node', script: '/opt/cchand/dist/src/cli.js' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined });
+  const routes = webRoutes({ home, runner, claudeRunner: claude, cli: { node: '/usr/bin/node', script: '/opt/cchand/dist/src/cli.js' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined });
   return { l, home, routes, tmux, close: () => new Promise((resolve) => client.close(() => resolve())) };
 }
 
@@ -72,8 +73,8 @@ async function ended(routes: Routes, jobId: string): Promise<Job> {
 }
 
 /** Starts a send and waits for its job to end. */
-async function send(routes: Routes): Promise<Job> {
-  const started = await call({ routes, key: 'POST /api/send', body: { id } });
+async function send(routes: Routes, laptop: string = MAC.id): Promise<Job> {
+  const started = await call({ routes, key: 'POST /api/send', body: { id, laptop } });
   assert.equal(started.status, 202, JSON.stringify(started.body));
   return ended(routes, (started.body as { job: Job }).job.id);
 }
@@ -149,13 +150,46 @@ test('send: a server where Claude is not signed in asks nothing of the laptop', 
   }
 });
 
+test('send: from the laptop named only; one not connected, or never seen here, sends nothing', async () => {
+  const s = await setup();
+  try {
+    await helloLaptop({ home: s.home, laptop: LINUX, nowMs: NOW + 1000 }); // connected last, but nothing listens behind it
+    const away = await send(s.routes, LINUX.id);
+    assert.deepEqual([away.state, away.failure?.reason], ['failed', 'not_connected']);
+    const stranger = await send(s.routes, '00000000-0000-4000-8000-000000000000');
+    assert.deepEqual([stranger.state, stranger.failure?.reason], ['failed', 'unknown_laptop']);
+    assert.ok(!fs.existsSync(serverPaths(s.home).workOf(id)));
+    assert.equal(fs.existsSync(path.join(s.l.stateDir, 'client.log')), false, 'the laptop that has the session was asked nothing');
+
+    const sent = await send(s.routes, MAC.id);
+    assert.equal(sent.state, 'done', JSON.stringify(sent.failure));
+  } finally {
+    await s.close();
+  }
+});
+
+test('bring back: a session with no record of its laptop goes to the connected one that lists it as handed off', async () => {
+  const s = await setup();
+  try {
+    const sent = await send(s.routes);
+    workOnServer({ home: s.home, cwd: String(sent.result?.['cwd']), n: 3 });
+    fs.rmSync(serverPaths(s.home).originOf(id)); // as sent by a cchand from before laptops had ids
+    await helloLaptop({ home: s.home, laptop: LINUX, nowMs: NOW + 1000 });
+    const job = await bringBack(s.routes);
+    assert.equal(job.state, 'done', JSON.stringify(job.failure));
+    assert.deepEqual(job.result?.['laptop'], MAC);
+  } finally {
+    await s.close();
+  }
+});
+
 test('send: one job per session at a time, and a session named by its id only', async () => {
   const s = await setup();
   try {
-    const first = await call({ routes: s.routes, key: 'POST /api/send', body: { id } });
-    const second = await call({ routes: s.routes, key: 'POST /api/send', body: { id } });
+    const first = await call({ routes: s.routes, key: 'POST /api/send', body: { id, laptop: MAC.id } });
+    const second = await call({ routes: s.routes, key: 'POST /api/send', body: { id, laptop: MAC.id } });
     assert.deepEqual([first.status, second.status, (second.body as { reason: string }).reason], [202, 409, 'busy']);
-    for (const body of [null, {}, { id: '../etc' }, { id: 5 }]) assert.equal((await call({ routes: s.routes, key: 'POST /api/send', body })).status, 400);
+    for (const body of [null, {}, { id: '../etc', laptop: MAC.id }, { id: 5 }, { id }, { id, laptop: '../mac' }]) assert.equal((await call({ routes: s.routes, key: 'POST /api/send', body })).status, 400);
     await ended(s.routes, (first.body as { job: Job }).job.id);
   } finally {
     await s.close();
@@ -201,12 +235,29 @@ test('bring back: the transcript and the server\'s work reach the laptop, and th
     assert.equal((await call({ routes: s.routes, key: 'GET /api/changes', query: 'id=00000000-0000-4000-8000-000000000000' })).status, 404, 'not a session here');
     const job = await bringBack(s.routes);
     assert.equal(job.state, 'done', JSON.stringify(job.failure));
-    assert.deepEqual(job.result, { outcome: 'updated', forkId: null, branch: `handoff/${id}`, writtenHereAfterHandoff: false });
+    assert.deepEqual(job.result, { outcome: 'updated', forkId: null, branch: `handoff/${id}`, writtenHereAfterHandoff: false, laptop: MAC });
     assert.match(fs.readFileSync(s.l.transcript, 'utf8'), /"n":3/);
     assert.equal(git(s.l.repo, 'show', `handoff/${id}:pkg/server.txt`), 'from the server');
     assert.equal(await readHandoff({ stateDir: s.l.stateDir, id }), null);
     assert.ok(!fs.existsSync(serverPaths(s.home).workOf(id)));
     assert.deepEqual(moves(s), ['handed', 'returned']);
+  } finally {
+    await s.close();
+  }
+});
+
+test('bring back: the session goes to the laptop it came from, not to the one that connected since', async () => {
+  const s = await setup();
+  try {
+    const sent = await send(s.routes);
+    assert.equal(sent.state, 'done', JSON.stringify(sent.failure));
+    assert.deepEqual((await readOrigin({ home: s.home, id }))?.name, MAC.name);
+    workOnServer({ home: s.home, cwd: String(sent.result?.['cwd']), n: 3 });
+    await helloLaptop({ home: s.home, laptop: LINUX, nowMs: NOW + 1000 }); // nothing listens behind it
+    const job = await bringBack(s.routes);
+    assert.equal(job.state, 'done', JSON.stringify(job.failure));
+    assert.equal(await readHandoff({ stateDir: s.l.stateDir, id }), null, 'the laptop it came from has it back');
+    assert.equal(await readOrigin({ home: s.home, id }), null);
   } finally {
     await s.close();
   }
@@ -239,6 +290,7 @@ test('bring back: without the laptop, or while claude writes, nothing is stopped
     await s.close();
     const offline = await bringBack(s.routes);
     assert.deepEqual([offline.state, offline.failure?.reason, offline.steps.map((x) => x.state)], ['failed', 'laptop_offline', ['failed', 'waiting', 'waiting', 'waiting']]);
+    assert.match(offline.failure?.message ?? '', /^mac is not connected/, 'it names the laptop the session goes back to');
     assert.ok(!s.tmux.some((a) => a[0] === 'kill-session'), 'claude was never stopped');
     assert.ok(fs.existsSync(serverPaths(s.home).workOf(id)));
   } finally {

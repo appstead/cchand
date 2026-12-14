@@ -5,6 +5,7 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { bearerMatches } from './owner.js';
 import { deviceOf, redeemPairing, type Device } from './web-auth.js';
 import type { SignIn } from './web-miniapp.js';
 
@@ -20,11 +21,13 @@ const STATIC: Readonly<Record<string, { file: string; type: string }>> = {
   '/': { file: 'index.html', type: 'text/html; charset=utf-8' },
   '/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' },
   '/style.css': { file: 'style.css', type: 'text/css; charset=utf-8' },
+  '/lib/dom.js': { file: 'lib/dom.js', type: 'text/javascript; charset=utf-8' },
+  '/lib/bot.js': { file: 'lib/bot.js', type: 'text/javascript; charset=utf-8' },
 };
 
 export const UI_DIR = fileURLToPath(new URL('../../ui/', import.meta.url));
 
-const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'";
+export const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'";
 
 /** Through the tunnel, Telegram's web client may show the page in its frame; nothing else may frame it. */
 function securityHeaders(viaTunnel: boolean): Record<string, string> {
@@ -47,6 +50,8 @@ export const PHONE_ROUTES: ReadonlySet<string> = new Set([
   'GET /api/sessions',
   'POST /api/send',
   'POST /api/bring-back',
+  'POST /api/park',
+  'POST /api/unpark',
   'GET /api/job',
   'GET /api/jobs',
   'GET /api/transcript',
@@ -70,8 +75,8 @@ export interface ApiRequest {
   /** The parsed JSON body; null when there is none. */
   body: unknown;
   device: Device;
-  /** A paired browser on loopback or Tailscale, or the Mini App through the tunnel. */
-  via: 'browser' | 'telegram';
+  /** A paired browser on loopback or Tailscale, the Mini App through the tunnel, or the owner on the Unix socket. */
+  via: 'browser' | 'telegram' | 'owner';
 }
 
 export interface ApiReply {
@@ -94,6 +99,8 @@ export interface WebArgs {
   publicHost?: () => string | null;
   /** The Mini App's sign-in, through the tunnel only. */
   miniApp?: { signIn(initData: string): Promise<SignIn>; device(token: string): Promise<Device | null> };
+  /** The owner's Unix socket and the token it asks for: what a paired browser may do, without a cookie. */
+  owner?: { socket: string; token: string };
 }
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -167,6 +174,9 @@ export function cameThroughTunnel({ headers, publicHost }: { headers: http.Incom
 /** Where the tunnel program sends what it carries: a listener of its own on the loopback, given by the system. */
 export const TUNNEL_LISTEN = '127.0.0.1';
 
+/** Who calls on the owner's socket: the server's own user, as a paired browser is a device. */
+const ownerDevice = (since: string): Device => ({ id: 'owner', sha256: '', name: 'owner', pairedAt: since });
+
 export interface WebServers {
   /** The page for browsers: over `ssh -L` or Tailscale, paired with a code. */
   page: http.Server;
@@ -175,13 +185,15 @@ export interface WebServers {
    * request look local; its `Host` must be the tunnel's address.
    */
   tunnel: http.Server;
+  /** The owner's way in, when one was asked for. */
+  owner: http.Server | null;
   close(): Promise<void>;
 }
 
-async function listenOn({ server, port, host }: { server: http.Server; port: number; host: string }): Promise<void> {
+async function listenOn({ server, at }: { server: http.Server; at: { port: number; host: string } | { path: string } }): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen(port, host, () => {
+    server.listen(at, () => {
       server.off('error', reject);
       resolve();
     });
@@ -190,7 +202,7 @@ async function listenOn({ server, port, host }: { server: http.Server; port: num
 
 const closeServer = (server: http.Server): Promise<void> => new Promise((resolve) => server.close(() => resolve()));
 
-export async function serveWeb({ stateDir, listen, port, routes, nowMs, uiDir = UI_DIR, publicHost = () => null, miniApp }: WebArgs): Promise<WebServers> {
+export async function serveWeb({ stateDir, listen, port, routes, nowMs, uiDir = UI_DIR, publicHost = () => null, miniApp, owner }: WebArgs): Promise<WebServers> {
   // Pairing reads and writes one file; one at a time, so two guesses cannot both spend the same try.
   let pairingQueue: Promise<unknown> = Promise.resolve();
 
@@ -261,9 +273,23 @@ export async function serveWeb({ stateDir, listen, port, routes, nowMs, uiDir = 
     reply({ res, status: r.status, body: r.body });
   }
 
-  const create = (fromTunnel: boolean): http.Server => {
+  const since = new Date(nowMs()).toISOString();
+  async function handleOwner({ req, res, token }: { req: http.IncomingMessage; res: http.ServerResponse; token: string }): Promise<void> {
+    if (!bearerMatches({ header: req.headers.authorization, token })) return refuse({ res, status: 401, reason: 'not_owner', message: 'the token of this serve is asked for' });
+    const url = new URL(req.url ?? '/', 'http://cchand');
+    const method = req.method ?? 'GET';
+    const key = `${method} ${url.pathname}`;
+    if (key === 'POST /api/pair' || key === 'POST /api/miniapp/auth') return refuse({ res, status: 403, reason: 'not_for_owner', message: 'pairing and the Mini App sign in elsewhere' });
+    const route = routes[key];
+    if (route === undefined) return refuse({ res, status: 404, reason: 'not_found', message: 'no such call' });
+    const body = method === 'GET' ? null : await readBody(req);
+    const r = await route({ method, path: url.pathname, query: url.searchParams, body, device: ownerDevice(since), via: 'owner' });
+    reply({ res, status: r.status, body: r.body });
+  }
+
+  const create = (work: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>): http.Server => {
     const server = http.createServer((req, res) => {
-      handle({ req, res, fromTunnel }).catch((e: unknown) => {
+      work(req, res).catch((e: unknown) => {
         if (e instanceof BodyError) return refuse({ res, status: e.status, reason: e.reason, message: e.message });
         process.stderr.write(`cchand serve: ${req.method ?? '?'} ${(req.url ?? '').slice(0, 100)} failed: ${e instanceof Error ? e.message : String(e)}\n`);
         if (!res.headersSent) refuse({ res, status: 500, reason: 'internal', message: 'the server failed; its log says why' });
@@ -273,14 +299,22 @@ export async function serveWeb({ stateDir, listen, port, routes, nowMs, uiDir = 
     server.requestTimeout = 60_000;
     return server;
   };
-  const page = create(false);
-  const tunnel = create(true);
-  await listenOn({ server: page, port, host: listen });
+  const page = create((req, res) => handle({ req, res, fromTunnel: false }));
+  const tunnel = create((req, res) => handle({ req, res, fromTunnel: true }));
+  const own = owner === undefined ? null : create((req, res) => handleOwner({ req, res, token: owner.token }));
+  const open: http.Server[] = [];
   try {
-    await listenOn({ server: tunnel, port: 0, host: TUNNEL_LISTEN });
+    await listenOn({ server: page, at: { port, host: listen } });
+    open.push(page);
+    await listenOn({ server: tunnel, at: { port: 0, host: TUNNEL_LISTEN } });
+    open.push(tunnel);
+    if (own !== null && owner !== undefined) {
+      await listenOn({ server: own, at: { path: owner.socket } });
+      open.push(own);
+    }
   } catch (e) {
-    await closeServer(page);
-    throw new Error('opening the tunnel\'s listener', { cause: e });
+    await Promise.all(open.map(closeServer));
+    throw new Error(`opening the listener ${open.length === 0 ? `on ${listen}:${port}` : open.length === 1 ? 'of the tunnel' : 'of the owner'}`, { cause: e });
   }
-  return { page, tunnel, close: async () => void (await Promise.all([closeServer(page), closeServer(tunnel)])) };
+  return { page, tunnel, owner: own, close: async () => void (await Promise.all(open.map(closeServer))) };
 }

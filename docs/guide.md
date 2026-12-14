@@ -143,8 +143,13 @@ address), never on a public address: you reach it over ssh.
 Start it in tmux, so it keeps running after you log out:
 
 ```sh
-ssh myserver "tmux new-session -d -s cchand-ui 'cchand serve >> ~/.cchand/serve.log 2>&1'"
+ssh myserver 'cchand serve --ensure'
 ```
+
+It starts `cchand serve` in the tmux session `cchand-ui`, its output going to `~/.cchand/serve.log`, unless one runs
+already; run it as often as you like. (The Claudestrator plugin does this itself; `--print` makes it print what the
+plugin reads.) By hand it is the same as
+`tmux new-session -d -s cchand-ui 'cchand serve >> ~/.cchand/serve.log 2>&1'`.
 
 Then make a pairing code for your browser:
 
@@ -161,10 +166,16 @@ Options of `cchand serve`:
 |--------|---------|---------|
 | `--port <n>` | `7433` | the port on the server |
 | `--listen <address>` | `127.0.0.1` | `127.0.0.1`, `::1`, or the server's Tailscale address (`100.x.y.z`); nothing else is accepted |
+| `--ensure` | | start it in tmux unless it runs, and return (the options above go to the serve it starts) |
+| `--print` | | with `--ensure`: print `~/.cchand/owner.json` as one JSON line |
 
 **Check:** `ssh myserver 'tail -5 ~/.cchand/serve.log'` shows `cchand UI: http://127.0.0.1:7433`.
 
-After a reboot of the server, run the `tmux new-session …` line again.
+After a reboot of the server, run `cchand serve --ensure` again.
+
+Besides the page, `serve` listens on a Unix socket, `~/.cchand/owner.sock`, for tools of the server's own user. It asks
+for a token made new each time `serve` starts and written, with the socket's path, to `~/.cchand/owner.json` (only you
+can read either); both go when `serve` stops. A laptop reads that file over ssh and keeps the token in memory only.
 
 ## 5. Install it on the laptop and open the UI
 
@@ -199,16 +210,20 @@ The server can see the laptop's sessions only while the laptop is connected. In 
 cchand connect --to myserver
 ```
 
-It prints `connected to myserver` and keeps running; leave it open. Ctrl-C disconnects.
+It prints `connected to myserver as <name>` and keeps running; leave it open. Ctrl-C disconnects. The laptop is shown
+by its host name; give it another with `--name "work mac"` (kept for next time). Several laptops can connect to one
+server: each has its own tunnel there, and a session sent from one goes back to that one. A second `connect` to the same
+server from the same laptop is refused while the first runs.
 
 What the server can do through it is narrow: list your sessions, take the one you send, give one back — nothing else
 (it cannot read other files or run commands on the laptop). Every request it makes is written to
 `~/.cchand/client.log` on the laptop.
 
 If the laptop sleeps or the network drops, `connect` reconnects by itself. While the laptop is away, the UI shows the
-last list it saw and marks the laptop **offline**; sessions already on the server keep running.
+last list it saw and marks the laptop **offline**; sessions already on the server keep running. With several laptops,
+each has its own line at the bottom left, its own tab in **Sessions**, and its own banner while it is away.
 
-**Check:** the page's bottom left says **laptop connected**, and **Sessions** lists your laptop's sessions.
+**Check:** the page's bottom left says **<name> connected**, and **Sessions** lists your laptop's sessions.
 
 ## 7. Send a session to the server
 
@@ -266,7 +281,8 @@ On the server the session's code lives in its own git worktree, `~/.cchand/work/
 
 ## 9. Bring it back to the laptop
 
-The laptop must be connected (part 6). Open the session and press **Bring back to the laptop** (or **Bring back** in
+The laptop it came from must be connected (part 6): a session goes back to the laptop that sent it, named on its row
+(**from <name>**). Open the session and press **Bring back to <name>** (or **Bring back** in
 **Server**). Steps: checking the laptop is connected, stopping Claude and saving the server's work, giving the code
 and the transcript to the laptop, cleaning up on the server.
 
@@ -352,7 +368,7 @@ After pairing, Settings shows the switches:
 | Claude finished | ✅ Claude finished · *project* | on |
 | A session handed over or brought back, and conflicts | ➡️ Handed to the server · ⬅️ Back on the laptop · ⚠️ Conflict on return | on |
 | Claude's sign-in on the server expired | 🔑 Claude's sign-in on the server ended | on |
-| The laptop connected or went away | 💻 The laptop connected / went away | off |
+| A laptop connected or went away | 💻 <name> connected / went away | off |
 
 Messages about a session carry an **Open** button that opens it in the Mini App.
 
@@ -384,21 +400,35 @@ needed for it (the server must still be set up as in parts 2–3).
 | `cchand push <session id> --to myserver` | sends that session |
 | `cchand pull` | in the project folder: brings back its session that is away |
 | `cchand pull <session id> --from myserver` | brings back that session |
+| `cchand push --to myserver --for <laptop>` | sends the session to wait on the server for another laptop (its name or id) |
+| `cchand take <session id> --from myserver [--into <checkout>]` | on that laptop: takes it |
+| `cchand push <session id> --to myserver --fork` | sends a copy under a new id of a session that went on elsewhere |
 
 `push` prints the command to join the session on the server; `pull` prints where the server's work is and how to take
 it, as in part 9.
+
+**From one laptop to another.** `push --for` does not start Claude on the server: the session waits there until the
+other laptop runs `take` (the server never reaches into a laptop). `take` finds that laptop's own checkout of the same
+repository by its `origin` (the one its sessions use, or the one you chose before, kept in `~/.cchand/checkouts.json`)
+and asks for `--into <path>` when there is none or several. As with `pull`, the work arrives as the branch
+`handoff/<session id>`; your checkout and its working tree are untouched, and a copy of the session already there is
+kept, the one taken becoming a session of its own. A session that runs on the server goes the same way from the UI or
+the phone: **Move to laptop…** stops Claude there and lets it wait (**Run here again** undoes it). Afterwards, `pull` on the first laptop says where the session went on, and opening it there
+warns; `push --fork` sends that laptop's copy anyway, under a new id.
 
 On the server:
 
 | Command | Does |
 |---------|------|
 | `cchand serve [--port n] [--listen address]` | the web UI (part 4) |
+| `cchand serve --ensure` | the same in tmux, unless it runs already |
 | `cchand pair` | a new pairing code for a browser |
 | `cchand telegram` | whether a bot token is stored |
 | `cchand telegram token` | stores a bot token (typed or piped, never an argument) |
 | `cchand telegram token --clear` | removes it |
 
-`accept`, `release` and `hook` are run by cchand itself; you do not need them.
+`accept`, `release`, `park`, `unpark`, `parked`, `bundle`, `taken`, `laptop` and `hook` are run by cchand itself; you
+do not need them.
 
 ## What travels and what never does
 
@@ -429,10 +459,12 @@ Once set up, a typical day:
 Restart the UI (after a new token or an update):
 
 ```sh
-ssh myserver "tmux kill-session -t cchand-ui; tmux new-session -d -s cchand-ui 'cchand serve >> ~/.cchand/serve.log 2>&1'"
+ssh myserver "tmux kill-session -t cchand-ui; cchand serve --ensure"
 ```
 
-A restart does not touch running sessions. The phone opens the Mini App again from the bot; the browser stays paired.
+If you run `cchand serve` as a service of your own (systemd and the like), restart that instead
+(`systemctl --user restart cchand`): until it is, the old serve keeps the port, and a new one cannot start. A restart
+does not touch running sessions. The phone opens the Mini App again from the bot; the browser stays paired.
 
 Update cchand: build a new package (part 1) and install it on both machines as in parts 2 and 5, then restart the
 UI.
@@ -454,7 +486,7 @@ Logs:
 | `… is not in a git repository` / no commits / detached HEAD | Only sessions of a git repository with a commit, on a branch, can go. `git init && git commit`, or `git switch <branch>`. |
 | The send stops on credentials, naming a file | Remove the credential from the uncommitted work (or move it to an ignored `.env`), then send again. |
 | `… cannot take a session yet` / **Claude not signed in** | Sign in on the server (part 3 or the UI's Claude login). |
-| **Laptop offline** | `cchand connect --to myserver` is not running, or the laptop is asleep. |
+| **<name> is not connected** | `cchand connect --to myserver` is not running on that laptop, or it is asleep. |
 | **Claude shows a screen cchand did not recognize** | Claude asks something cchand does not answer on its own. Join with `ssh -t myserver tmux attach-session -t =cchand-<id>`, answer it, detach with Ctrl-b d. |
 | The page on localhost asks to pair again | The cookie was lost, or another local page on `localhost` replaced it (cookies are per host, not per port). `ssh myserver 'cchand pair'` and pair again. |
 | Settings: **another process polls this bot** | Another program uses the same bot token. Stop it, or make cchand its own bot, then restart the UI. |

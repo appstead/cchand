@@ -19,7 +19,7 @@ export interface JobFailure {
 
 export interface Job {
   id: string;
-  kind: 'send' | 'bring-back';
+  kind: 'send' | 'bring-back' | 'take';
   session: SessionId;
   /** UTC, ISO 8601. */
   startedAt: string;

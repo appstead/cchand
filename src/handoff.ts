@@ -3,6 +3,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { writeAtomic } from './atomic.js';
+import { parseLaptopName } from './laptop-id.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 
 export interface Handoff {
@@ -15,6 +16,10 @@ export interface Handoff {
   cwd: string;
   /** UTC, ISO 8601. */
   at: string;
+  /** Sent to wait on the server for another laptop: its name. */
+  for?: string;
+  /** That laptop took it: the session goes on there, and going on here splits it. */
+  moved?: { to: string; at: string };
 }
 
 /** An ssh host as `push --to` takes it: a name, an address, `user@host`; never an option or a path. */
@@ -38,7 +43,17 @@ function parseHandoff(value: unknown): Handoff | null {
   if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return null;
   if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) return null;
   if (typeof at !== 'string' || !Number.isFinite(Date.parse(at))) return null;
-  return { id, host, sha256, at, cwd };
+  const forName = v['for'] === undefined ? undefined : parseLaptopName(v['for']);
+  if (forName === null) return null;
+  const moved = v['moved'];
+  let movedTo: Handoff['moved'];
+  if (moved !== undefined) {
+    const m: Record<string, unknown> = typeof moved === 'object' && moved !== null ? { ...moved } : {};
+    const to = parseLaptopName(m['to']);
+    if (to === null || typeof m['at'] !== 'string' || !Number.isFinite(Date.parse(m['at']))) return null;
+    movedTo = { to, at: m['at'] };
+  }
+  return { id, host, sha256, at, cwd, ...(forName !== undefined && { for: forName }), ...(movedTo !== undefined && { moved: movedTo }) };
 }
 
 /** The record of this session, or null when it was not handed off. A record that cannot be read is an error, not "not handed off". */
@@ -62,6 +77,13 @@ export async function readHandoff({ stateDir, id }: { stateDir: string; id: Sess
   return handoff;
 }
 
+/** Notes that the laptop `to` took the session: it went on there. */
+export async function markMoved({ stateDir, id, to, at }: { stateDir: string; id: SessionId; to: string; at: string }): Promise<void> {
+  const handoff = await readHandoff({ stateDir, id });
+  if (handoff === null) return;
+  await recordHandoff({ stateDir, handoff: { ...handoff, moved: { to, at } } });
+}
+
 /** Forgets the handoff: the session belongs to this machine again. No record is not an error. */
 export async function clearHandoff({ stateDir, id }: { stateDir: string; id: SessionId }): Promise<void> {
   await fs.promises.rm(fileOf({ stateDir, id }), { force: true });
@@ -69,6 +91,11 @@ export async function clearHandoff({ stateDir, id }: { stateDir: string; id: Ses
 
 /** The sessions handed off from this machine whose working directory is `cwd`. */
 export async function handoffsIn({ stateDir, cwd }: { stateDir: string; cwd: string }): Promise<Handoff[]> {
+  return (await allHandoffs({ stateDir })).filter((h) => h.cwd === cwd);
+}
+
+/** Every session handed off from this machine. */
+export async function allHandoffs({ stateDir }: { stateDir: string }): Promise<Handoff[]> {
   let names: string[];
   try {
     names = await fs.promises.readdir(path.join(stateDir, 'handoffs'));
@@ -81,7 +108,7 @@ export async function handoffsIn({ stateDir, cwd }: { stateDir: string; cwd: str
     const id = name.endsWith('.json') ? parseSessionId(name.slice(0, -'.json'.length)) : null;
     if (id === null) continue;
     const handoff = await readHandoff({ stateDir, id });
-    if (handoff?.cwd === cwd) found.push(handoff);
+    if (handoff !== null) found.push(handoff);
   }
   return found;
 }

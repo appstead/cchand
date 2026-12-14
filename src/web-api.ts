@@ -2,8 +2,12 @@
 import * as fs from 'node:fs';
 import { cancelLogin, finishLogin, startLogin } from './claude-login.js';
 import { exec, type Runner } from './exec.js';
+import { parseLaptopId, type LaptopId } from './laptop-id.js';
 import { laptopList } from './laptop-link.js';
+import { knownLaptops, readOrigins } from './laptops.js';
+import { parkRunning, unpark } from './parked.js';
 import { checkReadiness, type Readiness } from './readiness.js';
+import { readMoved } from './parked-records.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 import { paneTail, stopTmux, typeReply } from './tmux.js';
 import { findSession } from './sessions.js';
@@ -13,7 +17,8 @@ import { BRING_BACK_STEPS, bringBackWork, SEND_STEPS, sendWork } from './web-flo
 import { Jobs } from './web-jobs.js';
 import { serverPaths } from './server-paths.js';
 import type { ApiReply, Routes } from './web.js';
-import { mergeSessions, parseLaptopSessions, serverSessions, type LaptopSession } from './web-sessions.js';
+import { listening } from './watch.js';
+import { mergeSessions, parseLaptopSessions, serverSessions, type LaptopList, type LaptopSession } from './web-sessions.js';
 
 export interface WebContext {
   /** The server user's home: cchand's folders are under it. */
@@ -22,8 +27,6 @@ export interface WebContext {
   runner: Runner;
   /** Runs `claude` with cchand's own Claude folder. */
   claudeRunner: Runner;
-  /** The socket `cchand connect` forwards to the laptop's client. */
-  laptopSocket: string;
   /** node and cchand's script here, for the hooks of sessions that run here. */
   cli: { node: string; script: string };
   nowMs: () => number;
@@ -33,6 +36,9 @@ export interface WebContext {
   pause: (ms: number) => Promise<void>;
 }
 
+/** How long a laptop has to list its sessions before the page shows it as away. */
+const LIST_TIMEOUT_MS = 5_000;
+
 /** `claude` asked about its version and login takes a second or two; the answer is kept this long. */
 const READINESS_TTL_MS = 30_000;
 
@@ -40,6 +46,9 @@ const READINESS_TTL_MS = 30_000;
 export const claudeRunnerFor = (home: string): Runner => ({
   run: (command, args) => exec(command, args, { env: { ...process.env, CLAUDE_CONFIG_DIR: serverPaths(home).claude }, timeoutMs: 30_000 }),
 });
+
+/** The most sessions one `GET /api/moved` asks about. */
+const MAX_MOVED_ASKED = 200;
 
 export function webRoutes(ctx: WebContext): Routes {
   let readiness: { at: number; value: Readiness } | null = null;
@@ -50,9 +59,23 @@ export function webRoutes(ctx: WebContext): Routes {
   };
 
   const jobs = new Jobs({ nowMs: ctx.nowMs, log: ctx.log });
-  /** The laptop's sessions as it last listed them: while it is away, the page still shows them, marked as from then. */
-  let lastLaptop: { sessions: LaptopSession[]; at: number } | null = null;
-  const flow = { home: ctx.home, runner: ctx.runner, laptopSocket: ctx.laptopSocket, cli: ctx.cli, ready, nowMs: ctx.nowMs, pause: ctx.pause };
+  /** Each laptop's sessions as it last listed them: while it is away, the page still shows them, marked as from then. */
+  const lastListed = new Map<LaptopId, { sessions: LaptopSession[]; at: number }>();
+  const flow = { home: ctx.home, runner: ctx.runner, cli: ctx.cli, ready, nowMs: ctx.nowMs, pause: ctx.pause };
+
+  /** Every known laptop asked at once, each for at most 5 s: one away does not hold the others up. */
+  const listLaptops = async () => {
+    const laptops = await knownLaptops({ home: ctx.home });
+    return Promise.all(
+      laptops.map(async (laptop) => {
+        const listed = await laptopList({ socket: serverPaths(ctx.home).laptopSocket(laptop.id), timeoutMs: LIST_TIMEOUT_MS });
+        if (listed.ok) lastListed.set(laptop.id, { sessions: parseLaptopSessions(listed.sessions), at: ctx.nowMs() });
+        const cached = lastListed.get(laptop.id);
+        const state = listed.ok ? { connected: true } : { connected: false, reason: listed.reason, ...(cached === undefined ? {} : { cachedAt: new Date(cached.at).toISOString() }) };
+        return { shown: { id: laptop.id, name: laptop.name, ...state }, list: cached === undefined ? null : { laptop: { id: laptop.id, name: laptop.name }, sessions: cached.sessions } };
+      }),
+    );
+  };
 
   /** A session that runs here (it has a worktree): the only ones whose pane the page may see or type into. */
   const hereId = async (value: unknown): Promise<SessionId | null> => {
@@ -64,14 +87,19 @@ export function webRoutes(ctx: WebContext): Routes {
     );
   };
   const notHere = { status: 404, body: { ok: false, reason: 'not_here', message: 'no such session on the server' } };
+  const field = (body: unknown, key: string): unknown => (typeof body === 'object' && body !== null && key in body ? (body as Record<string, unknown>)[key] : null);
+  /** A refusal of the session as it is now, told with its reason; a move of it already under way first. */
+  const refusal = (r: { reason: string; message: string }): ApiReply => ({ status: r.reason === 'not_parked' || r.reason === 'not_here' ? 404 : 409, body: { ok: false, reason: r.reason, message: r.message } });
 
   /** Starts a send or a bring-back of the session the body names; one job per session at a time. */
   const move = async ({ kind, body }: { kind: 'send' | 'bring-back'; body: unknown }): Promise<ApiReply> => {
     const id = typeof body === 'object' && body !== null && 'id' in body ? parseSessionId(body.id) : null;
     if (id === null) return { status: 400, body: { ok: false, reason: 'bad_request', message: 'name the session by its id' } };
+    const laptop = typeof body === 'object' && body !== null && 'laptop' in body ? parseLaptopId(body.laptop) : null;
+    if (kind === 'send' && laptop === null) return { status: 400, body: { ok: false, reason: 'bad_request', message: 'name the laptop to send from by its id' } };
     const running = jobs.runningFor(id);
     if (running !== undefined) return { status: 409, body: { ok: false, reason: 'busy', message: 'this session is being moved already', job: running } };
-    const { job } = kind === 'send' ? jobs.start({ kind, session: id, steps: SEND_STEPS, work: sendWork({ ctx: flow, id }) }) : jobs.start({ kind, session: id, steps: BRING_BACK_STEPS, work: bringBackWork({ ctx: flow, id }) });
+    const { job } = kind === 'send' && laptop !== null ? jobs.start({ kind, session: id, steps: SEND_STEPS, work: sendWork({ ctx: flow, id, laptop }) }) : jobs.start({ kind: 'bring-back', session: id, steps: BRING_BACK_STEPS, work: bringBackWork({ ctx: flow, id }) });
     return { status: 202, body: { ok: true, job } };
   };
 
@@ -79,22 +107,43 @@ export function webRoutes(ctx: WebContext): Routes {
     'GET /api/me': async ({ device, via }) => ({ status: 200, body: { ok: true, via, device: { id: device.id, name: device.name, pairedAt: device.pairedAt } } }),
 
     'GET /api/status': async () => {
-      const [claude, laptop] = await Promise.all([ready(), laptopList({ socket: ctx.laptopSocket, timeoutMs: 5_000 })]);
-      return { status: 200, body: { ok: true, claude, laptop: { connected: laptop.ok } } };
+      // Whether each tunnel is up, without asking the laptops anything: their logs stay quiet.
+      const up = async (l: { id: LaptopId; name: string }) => ({ id: l.id, name: l.name, connected: await listening(serverPaths(ctx.home).laptopSocket(l.id)) });
+      const [claude, laptops] = await Promise.all([ready(), knownLaptops({ home: ctx.home }).then((all) => Promise.all(all.map(up)))]);
+      return { status: 200, body: { ok: true, claude, laptops } };
     },
 
     'GET /api/sessions': async () => {
-      const [laptop, server] = await Promise.all([laptopList({ socket: ctx.laptopSocket }), serverSessions({ home: ctx.home, runner: ctx.runner, nowMs: ctx.nowMs() })]);
-      if (laptop.ok) lastLaptop = { sessions: parseLaptopSessions(laptop.sessions), at: ctx.nowMs() };
-      const sessions = mergeSessions({ laptop: lastLaptop?.sessions ?? null, server });
-      if (laptop.ok) return { status: 200, body: { ok: true, laptop: { connected: true }, sessions } };
-      const cached = lastLaptop === null ? {} : { cachedAt: new Date(lastLaptop.at).toISOString() };
-      return { status: 200, body: { ok: true, laptop: { connected: false, reason: laptop.reason, ...cached }, sessions } };
+      const [laptops, server] = await Promise.all([listLaptops(), serverSessions({ home: ctx.home, runner: ctx.runner, nowMs: ctx.nowMs() })]);
+      const origins = await readOrigins({ home: ctx.home, ids: server.map((s) => s.id) });
+      const lists = laptops.flatMap((l): LaptopList[] => (l.list === null ? [] : [l.list]));
+      return { status: 200, body: { ok: true, laptops: laptops.map((l) => l.shown), sessions: mergeSessions({ laptops: lists, server, origins }) } };
     },
 
     'POST /api/send': async ({ body }) => move({ kind: 'send', body }),
 
     'POST /api/bring-back': async ({ body }) => move({ kind: 'bring-back', body }),
+
+    /** Move to laptop: claude here stops and the session waits for that laptop, which takes it with `cchand take`. */
+    'POST /api/park': async ({ body }) => {
+      const id = await hereId(field(body, 'id'));
+      if (id === null) return notHere;
+      const laptopId = parseLaptopId(field(body, 'laptop'));
+      const forLaptop = laptopId === null ? undefined : (await knownLaptops({ home: ctx.home })).find((l) => l.id === laptopId);
+      if (forLaptop === undefined) return { status: 400, body: { ok: false, reason: 'unknown_laptop', message: 'no laptop with this id has connected to this server' } };
+      if (jobs.runningFor(id) !== undefined) return { status: 409, body: { ok: false, reason: 'busy', message: 'the session is being moved right now' } };
+      const r = await parkRunning({ home: ctx.home, id, runner: ctx.runner, nowMs: ctx.nowMs(), forLaptop: { id: forLaptop.id, name: forLaptop.name } });
+      return r.ok ? { status: 200, body: { ok: true, for: r.parked.for } } : refusal(r);
+    },
+
+    /** Run here again: a session that waits for a laptop runs on the server instead. */
+    'POST /api/unpark': async ({ body }) => {
+      const id = parseSessionId(field(body, 'id'));
+      if (id === null) return notHere;
+      if (jobs.runningFor(id) !== undefined) return { status: 409, body: { ok: false, reason: 'busy', message: 'the session is being moved right now' } };
+      const r = await unpark({ home: ctx.home, id, runner: ctx.runner, cli: ctx.cli, nowMs: ctx.nowMs(), pause: ctx.pause });
+      return r.ok ? { status: 200, body: { ok: true } } : refusal(r);
+    },
 
     'POST /api/claude/login': async () => {
       const r = await startLogin({ runner: ctx.runner, claudeDir: serverPaths(ctx.home).claude, pause: ctx.pause });
@@ -161,5 +210,12 @@ export function webRoutes(ctx: WebContext): Routes {
     },
 
     'GET /api/jobs': async () => ({ status: 200, body: { ok: true, jobs: jobs.list() } }),
+
+    /** Which of these sessions another laptop took, and when: a laptop asks of the ones it sent here. */
+    'GET /api/moved': async ({ query }) => {
+      const ids = (query.get('ids') ?? '').split(',').slice(0, MAX_MOVED_ASKED).flatMap((v) => parseSessionId(v) ?? []);
+      const moved = await Promise.all(ids.map(async (id) => ({ id, moved: await readMoved({ home: ctx.home, id }) })));
+      return { status: 200, body: { ok: true, moved: moved.flatMap(({ id, moved: m }) => (m === null ? [] : [{ id, to: m.to, at: m.at }])) } };
+    },
   };
 }

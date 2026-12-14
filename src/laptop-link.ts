@@ -106,7 +106,7 @@ export async function fetchSession({ socket, id, base, dir }: { socket: string; 
   const manifest = parseTransferManifest({
     id,
     transcriptSha256: s['transcriptSha256'],
-    code: { repo: c['repo'], subdir: c['subdir'], branch: c['branch'], head: c['head'], base: c['base'], bundle: c['bundle'] },
+    code: { repo: c['repo'], subdir: c['subdir'], branch: c['branch'], head: c['head'], base: c['base'], bundle: c['bundle'], remote: c['remote'] ?? null },
     settings: s['settings'],
   });
   if (manifest === null) return { ok: false, reason: 'bad_answer', message: 'what the laptop sent is not in a form cchand takes' };
@@ -153,5 +153,3 @@ export async function returnSession({ socket, id, dir }: { socket: string; id: S
   const fork = forkId === null || forkId === undefined ? null : parseSessionId(forkId);
   return { ok: true, outcome, forkId: fork, branch: branch === null ? null : branch.slice(0, 255), writtenHereAfterHandoff: writtenHereAfterHandoff === true };
 }
-
-export const laptopSocket = (stateDir: string): string => path.join(stateDir, 'laptop.sock');

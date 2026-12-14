@@ -3,6 +3,7 @@
 // transcript matches its hash.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { isRemote } from './git-remote.js';
 import { sha256File } from './hash.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 import { parseManifest as parseSettingsManifest, type SettingsManifest } from './settings.js';
@@ -25,6 +26,8 @@ export interface CodeInfo {
   base: string | null;
   /** Whether `code.bundle` is in the folder; without it the other machine has `head` already. */
   bundle: boolean;
+  /** The repository's `origin` as `host/org/repo`, without credentials (git-remote.ts); null when it has none. */
+  remote: string | null;
 }
 
 export interface TransferManifest {
@@ -47,14 +50,19 @@ const isSubdir = (s: string): boolean => s === '' || (s.length <= 1024 && s.spli
 const isBranch = (s: string): boolean =>
   /^[A-Za-z0-9._\/-]{1,200}$/.test(s) && !/(^[-/.])|\.\.|\/\/|\/\.|\.lock$|\/$/.test(s);
 
+const CODE_KEYS = ['repo', 'subdir', 'branch', 'head', 'base', 'bundle'] as const;
+
 function parseCode(v: unknown): CodeInfo | null {
-  if (!isRecord(v) || !sameKeys(v, ['repo', 'subdir', 'branch', 'head', 'base', 'bundle'])) return null;
+  // `remote` may be missing: a cchand from before it was sent.
+  if (!isRecord(v) || !(sameKeys(v, CODE_KEYS) || sameKeys(v, [...CODE_KEYS, 'remote']))) return null;
   const { repo, subdir, branch, head, base, bundle } = v;
+  const remote = v['remote'] ?? null;
+  if (remote !== null && (typeof remote !== 'string' || !isRemote(remote))) return null;
   if (typeof repo !== 'string' || !isName(repo) || typeof subdir !== 'string' || !isSubdir(subdir)) return null;
   if (typeof branch !== 'string' || !isBranch(branch) || typeof head !== 'string' || !COMMIT.test(head)) return null;
   if (base !== null && (typeof base !== 'string' || !COMMIT.test(base))) return null;
   if (typeof bundle !== 'boolean') return null;
-  return { repo, subdir, branch, head, base, bundle };
+  return { repo, subdir, branch, head, base, bundle, remote };
 }
 
 /** The manifest, or null when anything in it is unknown, missing or out of its allowed form. */

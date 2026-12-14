@@ -39,14 +39,14 @@ export interface PullArgs {
   now?: () => number;
 }
 
-function freshId(): SessionId {
+export function freshId(): SessionId {
   const id = parseSessionId(randomUUID());
   if (id === null) throw new Error('freshId: randomUUID gave something that is not a session id');
   return id;
 }
 
 /** Each line of `source` with `sessionId` set to `to` where it was `from`; a line that is not JSON goes as it is. */
-async function writeFork({ source, target, from, to }: { source: string; target: string; from: SessionId; to: SessionId }): Promise<void> {
+export async function writeFork({ source, target, from, to }: { source: string; target: string; from: SessionId; to: SessionId }): Promise<void> {
   const tmp = `${target}.tmp-${process.pid}`;
   const out = await fs.promises.open(tmp, 'wx', 0o600);
   try {

@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // The `cchand` command. Each command is wired here as it is written; the others say so and exit with 2.
-import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMMANDS, parseArgs } from './cli-args.js';
-import { acceptCommand, connect, pair, pull, push, realIo, releaseCommand, serve, telegram } from './commands.js';
+import { acceptCommand, bundleCommand, connect, laptopCommand, pair, parkCommand, parkedCommand, take, takenCommand, unparkCommand, pull, push, realIo, releaseCommand, serve, telegram } from './commands.js';
 import { handleHook } from './hook.js';
+import { cchandVersion } from './version.js';
 import { formatSessions } from './ls.js';
 import { claudeDir, listSessions } from './sessions.js';
 
@@ -51,12 +51,6 @@ async function hook(): Promise<number> {
   }
 }
 
-function version(): string {
-  const pkg: unknown = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-  const v = typeof pkg === 'object' && pkg !== null && 'version' in pkg ? pkg.version : undefined;
-  return typeof v === 'string' ? v : 'unknown';
-}
-
 const io = () => realIo({ node: process.execPath, script: fileURLToPath(import.meta.url) });
 
 async function main(argv: readonly string[]): Promise<number> {
@@ -66,7 +60,7 @@ async function main(argv: readonly string[]): Promise<number> {
       process.stdout.write(HELP);
       return 0;
     case 'version':
-      process.stdout.write(`${version()}\n`);
+      process.stdout.write(`${await cchandVersion()}\n`);
       return 0;
     case 'command':
       if (parsed.command === 'ls') {
@@ -79,6 +73,13 @@ async function main(argv: readonly string[]): Promise<number> {
       if (parsed.command === 'pull') return pull(parsed.args, io());
       if (parsed.command === 'accept') return acceptCommand(parsed.args, io());
       if (parsed.command === 'release') return releaseCommand(parsed.args, io());
+      if (parsed.command === 'laptop') return laptopCommand(parsed.args, io());
+      if (parsed.command === 'park') return parkCommand(parsed.args, io());
+      if (parsed.command === 'unpark') return unparkCommand(parsed.args, io());
+      if (parsed.command === 'bundle') return bundleCommand(parsed.args, io());
+      if (parsed.command === 'taken') return takenCommand(parsed.args, io());
+      if (parsed.command === 'parked') return parkedCommand(parsed.args, io());
+      if (parsed.command === 'take') return take(parsed.args, io());
       if (parsed.command === 'connect') return connect(parsed.args, io());
       if (parsed.command === 'serve') return serve(parsed.args, io());
       if (parsed.command === 'pair') return pair(parsed.args, io());

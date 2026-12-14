@@ -1,0 +1,11 @@
+# cchand as a Claudestrator plugin: its two pages in the dashboard, served by `cchand serve --embed` on this laptop,
+# which reaches each server through ssh.
+plugin:
+  name: cchand
+  description: Your Claude Code sessions on your laptops and servers. Send one to a server, answer it there, bring it back or move it to another laptop.
+  requires: [plugin, plugin-pages]
+  backend: { script: dist/src/cli.js, args: [serve, --embed] }
+  menu: { title: Sessions, icon: terminal }
+  pages:
+    - { id: sessions, title: Sessions, icon: list }
+    - { id: servers, title: Servers, icon: server }

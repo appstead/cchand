@@ -2,6 +2,7 @@
 // if its kind is turned on in Settings. Read from where the last read stopped, so what happened before `cchand serve`
 // started is not told again.
 import { eventsEnd, eventsSince, type SessionEvent } from './events.js';
+import type { Laptop } from './laptop-id.js';
 import type { NoticeKind } from './serve-settings.js';
 import type { SessionId } from './session-id.js';
 
@@ -12,7 +13,7 @@ export interface Notice {
   query?: string;
 }
 
-const KIND_OF: Readonly<Record<SessionEvent['kind'], NoticeKind>> = { 'needs-answer': 'needs-answer', stopped: 'finished', handed: 'moved', returned: 'moved', conflict: 'moved' };
+const KIND_OF: Readonly<Record<SessionEvent['kind'], NoticeKind>> = { 'needs-answer': 'needs-answer', stopped: 'finished', handed: 'moved', returned: 'moved', conflict: 'moved', parked: 'moved', moved: 'moved' };
 
 /** The words for an event; `project` names the session, its short id when there is none. */
 export function noticeOf({ event, project }: { event: SessionEvent; project: string | null }): Notice {
@@ -29,6 +30,10 @@ export function noticeOf({ event, project }: { event: SessionEvent; project: str
       return { kind, text: `⬅️ Back on the laptop · ${name}` };
     case 'conflict':
       return { kind, text: `⚠️ Conflict on return · ${name}\nBoth copies went on: the laptop's as it was, the server's as a new session.` };
+    case 'parked':
+      return { kind, query: `session=${event.session}`, text: `🅿️ ${name} waits for ${event.laptop ?? 'a laptop'}` };
+    case 'moved':
+      return { kind, text: `➡️ ${name} went to ${event.laptop ?? 'another laptop'}` };
   }
 }
 
@@ -38,8 +43,16 @@ export function loginNotice({ from, to }: { from: string; to: string }): Notice 
   return { kind: 'login', query: 'open=settings', text: '🔑 Claude’s sign-in on the server ended: nothing can be sent there until you sign in again' };
 }
 
-export function laptopNotice({ to }: { to: boolean }): Notice {
-  return { kind: 'laptop', text: to ? '💻 The laptop connected' : '💻 The laptop went away: sessions on the server go on' };
+export function laptopNotice({ name, to }: { name: string; to: boolean }): Notice {
+  return { kind: 'laptop', text: to ? `💻 ${name} connected` : `💻 ${name} went away: sessions on the server go on` };
+}
+
+/** What changed between two looks at the connected laptops (ids joined by commas): one notice per laptop, by name. */
+export function laptopNotices({ from, to, laptops }: { from: string; to: string; laptops: readonly Laptop[] }): Notice[] {
+  const ids = (s: string): Set<string> => new Set(s.split(',').filter((id) => id !== ''));
+  const [before, after] = [ids(from), ids(to)];
+  const name = (id: string): string => laptops.find((l) => l.id === id)?.name ?? 'A laptop';
+  return [...[...after].filter((id) => !before.has(id)).map((id) => laptopNotice({ name: name(id), to: true })), ...[...before].filter((id) => !after.has(id)).map((id) => laptopNotice({ name: name(id), to: false }))];
 }
 
 export interface NotifierArgs {

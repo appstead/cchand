@@ -1,16 +1,19 @@
 // The web UI's server: pairing, the cookie, and every way a request from elsewhere is refused.
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { isPrivateListen } from '../src/commands.js';
 import type { Runner } from '../src/exec.js';
 import { cameThroughTunnel, isOwnHost, serveWeb } from '../src/web.js';
 import { webRoutes } from '../src/web-api.js';
 import { createPairing, deviceOf, DEVICES_FILE, PAIRING_FILE, PAIRING_TRIES, PAIRING_TTL_MS, redeemPairing } from '../src/web-auth.js';
-import { tmp } from './helpers.js';
+import { serverHome, tmp } from './helpers.js';
+import { ownerFiles, prepareOwner, publishOwner, withdrawOwner } from '../src/owner.js';
 
 const NOW = Date.UTC(2026, 11, 7, 12);
 
@@ -77,9 +80,10 @@ interface Got {
   json: () => Record<string, unknown>;
 }
 
-function request({ port, method = 'GET', path: p, headers = {}, body }: { port: number; method?: string; path: string; headers?: Record<string, string>; body?: string }): Promise<Got> {
+function request({ port, socketPath, method = 'GET', path: p, headers = {}, body }: { port?: number; socketPath?: string; method?: string; path: string; headers?: Record<string, string>; body?: string }): Promise<Got> {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port, method, path: p, headers: { host: `localhost:${port}`, ...headers } }, (res) => {
+    const at = socketPath === undefined ? { host: '127.0.0.1', port } : { socketPath };
+    const req = http.request({ ...at, method, path: p, headers: { host: `localhost:${port ?? 0}`, ...headers } }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (c: Buffer) => chunks.push(c));
       res.on('end', () => {
@@ -94,7 +98,7 @@ function request({ port, method = 'GET', path: p, headers = {}, body }: { port: 
 
 async function web({ publicHost = () => null }: { publicHost?: () => string | null } = {}): Promise<{ port: number; tunnelPort: number; stateDir: string; close: () => Promise<void> }> {
   const stateDir = tmp('web-state');
-  const servers = await serveWeb({ stateDir, listen: '127.0.0.1', port: 0, routes: webRoutes({ home: stateDir, runner: none, claudeRunner: none, laptopSocket: path.join(stateDir, 'laptop.sock'), cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined }), nowMs: () => NOW, publicHost });
+  const servers = await serveWeb({ stateDir, listen: '127.0.0.1', port: 0, routes: webRoutes({ home: stateDir, runner: none, claudeRunner: none, cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined }), nowMs: () => NOW, publicHost });
   return { port: (servers.page.address() as AddressInfo).port, tunnelPort: (servers.tunnel.address() as AddressInfo).port, stateDir, close: () => servers.close() };
 }
 
@@ -111,6 +115,7 @@ test('web: the page comes with its security headers; a path not on the list is n
     assert.match(String(page.headers['content-security-policy']), /default-src 'none'; script-src 'self'/);
     assert.equal(page.headers['x-content-type-options'], 'nosniff');
     assert.equal((await request({ port: w.port, path: '/app.js' })).status, 200);
+    for (const p of ['/lib/dom.js', '/lib/bot.js']) assert.equal((await request({ port: w.port, path: p })).status, 200, p);
     for (const p of ['/index.html', '/../package.json', '/%2e%2e/package.json', '/ui/app.js']) assert.equal((await request({ port: w.port, path: p })).status, 404, p);
   } finally {
     await w.close();
@@ -221,5 +226,75 @@ test('web: through the tunnel the page is served, but pairing is refused and a p
     assert.equal((await request({ port: w.port, path: '/', headers: { host: 'abc.trycloudflare.com' } })).status, 421, 'an old tunnel address is no way in');
   } finally {
     await w.close();
+  }
+});
+
+test('owner: the socket asks for the token of this serve; pairing and the Mini App are closed there; TCP takes no token', async () => {
+  const stateDir = path.join(serverHome(), '.cchand');
+  const prepared = await prepareOwner({ stateDir });
+  assert.ok(prepared.ok);
+  const owner = { socket: prepared.socket, token: prepared.token };
+  const servers = await serveWeb({ stateDir, listen: '127.0.0.1', port: 0, routes: webRoutes({ home: stateDir, runner: none, claudeRunner: none, cli: { node: '/n', script: '/s' }, nowMs: () => NOW, log: () => undefined, pause: async () => undefined }), nowMs: () => NOW, owner });
+  await publishOwner({ stateDir, owner: { ...owner, api: 1, version: 'test', pid: process.pid } });
+  const port = (servers.page.address() as AddressInfo).port;
+  const bearer = { authorization: `Bearer ${owner.token}` };
+  try {
+    assert.equal(fs.statSync(stateDir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(owner.socket).mode & 0o777, 0o600);
+    const file = ownerFiles(stateDir).file;
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { ...owner, api: 1, version: 'test', pid: process.pid });
+
+    const me = await request({ socketPath: owner.socket, path: '/api/me', headers: bearer });
+    assert.deepEqual([me.status, me.json()['via'], (me.json()['device'] as Record<string, unknown>)['name']], [200, 'owner', 'owner']);
+    assert.equal((await request({ socketPath: owner.socket, method: 'POST', path: '/api/stop', headers: { ...bearer, 'content-type': 'application/json' }, body: JSON.stringify({ id: 'x' }) })).status, 404, 'a change needs no page header here');
+    for (const headers of [{}, { authorization: `Bearer ${'A'.repeat(43)}` }, { authorization: owner.token }, { cookie: `cchand=${owner.token}` }]) {
+      const r = await request({ socketPath: owner.socket, path: '/api/me', headers });
+      assert.deepEqual([r.status, r.json()['reason']], [401, 'not_owner'], JSON.stringify(headers));
+    }
+    for (const p of ['/api/pair', '/api/miniapp/auth']) assert.equal((await request({ socketPath: owner.socket, method: 'POST', path: p, headers: bearer, body: '{}' })).status, 403, p);
+    assert.equal((await request({ port, path: '/api/me', headers: bearer })).status, 401, 'the page asks for a paired cookie, the token is nothing there');
+
+    const again = await prepareOwner({ stateDir });
+    assert.ok(!again.ok, 'a second serve does not take the socket of one that runs');
+  } finally {
+    await withdrawOwner({ stateDir });
+    await servers.close();
+  }
+  assert.ok(!fs.existsSync(ownerFiles(stateDir).file));
+  assert.ok(!fs.existsSync(owner.socket));
+});
+
+test('owner: a socket left by a serve that died is taken over, with a new token', async () => {
+  const stateDir = path.join(serverHome(), '.cchand');
+  const first = await prepareOwner({ stateDir });
+  assert.ok(first.ok);
+  fs.writeFileSync(first.socket, '');
+  const second = await prepareOwner({ stateDir });
+  assert.ok(second.ok);
+  assert.ok(!fs.existsSync(second.socket), 'the dead socket is gone');
+  assert.notEqual(second.token, first.token);
+});
+
+test('cchand serve: owner.json names the socket while it runs, and both go when it stops', async () => {
+  const home = serverHome();
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, PATH: '/usr/bin:/bin' };
+  delete env['CLAUDE_CONFIG_DIR'];
+  const port = 20_000 + Math.floor(Math.random() * 20_000);
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../src/cli.js', import.meta.url)), 'serve', '--port', String(port)], { env, stdio: 'ignore' });
+  const exited = new Promise<number | null>((resolve) => child.once('exit', resolve));
+  const file = ownerFiles(path.join(home, '.cchand')).file;
+  try {
+    for (let i = 0; i < 100 && !fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 50));
+    const owner = JSON.parse(fs.readFileSync(file, 'utf8')) as { socket: string; token: string; pid: number; api: number };
+    assert.deepEqual([owner.pid, owner.api], [child.pid, 1]);
+    const me = await request({ socketPath: owner.socket, path: '/api/me', headers: { authorization: `Bearer ${owner.token}` } });
+    assert.equal(me.status, 200);
+    child.kill('SIGTERM');
+    assert.equal(await exited, 0);
+    assert.ok(!fs.existsSync(file));
+    assert.ok(!fs.existsSync(owner.socket));
+  } finally {
+    child.kill('SIGKILL');
   }
 });

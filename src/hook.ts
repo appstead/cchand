@@ -69,6 +69,14 @@ export async function handleHook({ payload, stateDir, nowMs }: { payload: unknow
     case 'SessionStart': {
       const handoff = await readHandoff({ stateDir, id: session });
       if (handoff === null) return DONE;
+      if (handoff.moved !== undefined) {
+        return {
+          exitCode: 2,
+          stderr:
+            `cchand: this session went on on ${handoff.moved.to} at ${handoff.moved.at}. Going on here splits it. ` +
+            `To go on here anyway, send a copy under a new id: cchand push ${session} --fork --to <host>\n`,
+        };
+      }
       return {
         exitCode: 2,
         stderr:
