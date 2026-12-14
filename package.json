@@ -9,10 +9,11 @@
   "files": ["dist/src", "ui"],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
-    "test": "tsc && node --test \"dist/test/*.test.js\""
+    "typecheck": "tsc --noEmit && tsc -p test/ui --noEmit",
+    "test": "tsc && tsc -p test/ui && node --test \"dist/test/*.test.js\" \"dist/test/ui/*.test.js\""
   },
   "devDependencies": {
+    "@happy-dom/global-registrator": "^21.0.4",
     "@types/node": "^22.20.7",
     "typescript": "^7.0.2"
   }

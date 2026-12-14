@@ -23,9 +23,32 @@ async function readChoices(stateDir: string): Promise<Record<string, string>> {
   return Object.fromEntries(Object.entries(parsed).filter((e): e is [string, string] => isRemote(e[0]) && typeof e[1] === 'string' && path.isAbsolute(e[1])));
 }
 
-async function remember({ stateDir, remote, dir }: { stateDir: string; remote: string; dir: string }): Promise<void> {
-  const choices = { ...(await readChoices(stateDir)), [remote]: dir };
+async function writeChoices({ stateDir, choices }: { stateDir: string; choices: Record<string, string> }): Promise<void> {
+  await fs.promises.mkdir(stateDir, { recursive: true, mode: 0o700 });
   await writeAtomic({ target: fileOf(stateDir), data: `${JSON.stringify(choices, null, 2)}\n`, mode: 0o600 });
+}
+
+async function remember({ stateDir, remote, dir }: { stateDir: string; remote: string; dir: string }): Promise<void> {
+  await writeChoices({ stateDir, choices: { ...(await readChoices(stateDir)), [remote]: dir } });
+}
+
+/** The checkouts chosen, by origin. */
+export async function listCheckouts({ stateDir }: { stateDir: string }): Promise<{ remote: string; dir: string }[]> {
+  return Object.entries(await readChoices(stateDir)).map(([remote, dir]) => ({ remote, dir })).sort((a, b) => a.remote.localeCompare(b.remote));
+}
+
+/** Chooses another checkout for an origin: one whose own origin is that one. */
+export async function chooseCheckout({ stateDir, remote, dir }: { stateDir: string; remote: string; dir: string }): Promise<{ ok: true; dir: string } | { ok: false; reason: 'wrong_checkout'; message: string }> {
+  const top = path.isAbsolute(dir) ? await topOf(dir) : null;
+  if (top === null) return { ok: false, reason: 'wrong_checkout', message: `${dir} is not in a git repository` };
+  if ((await remoteOf(top)) !== remote) return { ok: false, reason: 'wrong_checkout', message: `the origin of ${top} is not ${remote}` };
+  await remember({ stateDir, remote, dir: top });
+  return { ok: true, dir: top };
+}
+
+export async function forgetCheckout({ stateDir, remote }: { stateDir: string; remote: string }): Promise<void> {
+  const { [remote]: _gone, ...rest } = await readChoices(stateDir);
+  await writeChoices({ stateDir, choices: rest });
 }
 
 /**

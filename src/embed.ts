@@ -16,6 +16,9 @@ const STATIC: Readonly<Record<string, { file: string; type: string }>> = {
   '/': { file: 'embed.html', type: 'text/html; charset=utf-8' },
   '/embed.js': { file: 'embed.js', type: 'text/javascript; charset=utf-8' },
   '/style.css': { file: 'style.css', type: 'text/css; charset=utf-8' },
+  ...Object.fromEntries(
+    ['lib/dom.js', 'console/app.js', 'console/host.js', 'console/moves.js', 'console/session.js', 'console/sessions.js', 'console/servers.js'].map((f) => [`/${f}`, { file: f, type: 'text/javascript; charset=utf-8' }]),
+  ),
 };
 
 /**

@@ -16,5 +16,6 @@
     "rootDir": ".",
     "outDir": "dist"
   },
-  "include": ["src", "test"]
+  "include": ["src", "test"],
+  "exclude": ["test/ui"]
 }

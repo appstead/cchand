@@ -184,3 +184,16 @@ input.switch::after { content: ""; position: absolute; top: 3px; left: 3px; widt
 input.switch:checked { background: var(--accent); }
 input.switch:checked::after { left: 21px; }
 main.embed { padding: 20px 24px; }
+
+/* The Claudestrator plugin's page. */
+main.embed h2 { margin-top: 22px; }
+main.embed section.group { margin: 0 0 8px; }
+main.embed .small { font-size: 12.5px; }
+button.small { padding: 5px 10px; font-size: 13px; }
+p.ok, span.ok { color: var(--ok); }
+.copy { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.copy code { flex: 1; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+.copy button { margin: 0; flex: none; }
+.panel.suggested { display: flex; align-items: center; justify-content: space-between; padding: 12px 18px; border-style: dashed; }
+form.reply input { width: auto; flex: 1; }
+.alerts .banner { margin: 0 0 8px; }

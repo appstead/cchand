@@ -10,7 +10,8 @@ import { MAX_NAME, parseLaptopId, parseLaptopName, type Laptop } from './laptop-
 import type { PhoneTunnels } from './phone-links.js';
 import { checkSend, laptopNamed, pullSession, pushSession, serverLaptops, PULL_STEPS, PUSH_STEPS, type Failure, type SendCheckItem } from './laptop.js';
 import type { Remote } from './remote.js';
-import { knownServers, setReachableForPhone, type Server } from './servers.js';
+import { chooseCheckout, forgetCheckout, listCheckouts } from './checkouts.js';
+import { addServer, claudestratorMachines, knownServers, readServers, removeServer, setReachableForPhone, type Server } from './servers.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 import { takeSession, TAKE_STEPS } from './take.js';
 import type { Job, JobFailure, Jobs, JobWork } from './web-jobs.js';
@@ -118,8 +119,53 @@ export function embedRoutes(ctx: EmbedContext): EmbedRoutes {
 
     // The list is read again on each call: a server added in another window, or a session sent from a terminal, shows.
     'GET /api/servers': async () => {
+      const [all, added, machines] = await Promise.all([servers(), readServers({ stateDir }), claudestratorMachines({ home: ctx.home })]);
+      const listed = new Set(added.flatMap((s) => [s.name, s.ssh]));
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          servers: all.map((s) => ({ ...s, added: added.some((a) => a.name === s.name), ...(links.get(s.name)?.state() ?? { state: 'connecting' }), phone: phone.state(s.name) })),
+          // Offered, not added: Claudestrator's machine and cchand's server are not always the same.
+          suggested: machines.filter((m) => !listed.has(m.name) && !listed.has(m.ssh)),
+        },
+      };
+    },
+
+    'POST /api/servers/add': async ({ body }) => {
+      const ssh = field(body, 'ssh');
+      const name = field(body, 'name');
+      if (typeof ssh !== 'string') return refuse(400, 'bad_request', 'name the server by its ssh host');
+      const r = await addServer({ stateDir, name: typeof name === 'string' && name !== '' ? name : ssh, ssh });
+      if (!r.ok) return refuse(r.reason === 'exists' ? 409 : 400, r.reason, r.message);
+      await servers();
+      return { status: 200, body: { ok: true } };
+    },
+
+    'POST /api/servers/remove': async ({ body }) => {
+      const name = field(body, 'name');
+      if (typeof name !== 'string') return refuse(400, 'bad_request', 'name the server');
+      await removeServer({ stateDir, name });
       const all = await servers();
-      return { status: 200, body: { ok: true, servers: all.map((s) => ({ ...s, ...(links.get(s.name)?.state() ?? { state: 'connecting' }), phone: phone.state(s.name) })) } };
+      await phone.sync(all.filter((s) => s.reachableForPhone));
+      return { status: 200, body: { ok: true, stillListed: all.some((s) => s.name === name) } };
+    },
+
+    'GET /api/checkouts': async () => ({ status: 200, body: { ok: true, checkouts: await listCheckouts({ stateDir }) } }),
+
+    'POST /api/checkouts/choose': async ({ body }) => {
+      const remote = field(body, 'remote');
+      const dir = field(body, 'dir');
+      if (typeof remote !== 'string' || typeof dir !== 'string') return refuse(400, 'bad_request', 'name the origin and the checkout');
+      const r = await chooseCheckout({ stateDir, remote, dir });
+      return r.ok ? { status: 200, body: r } : refuse(400, r.reason, r.message);
+    },
+
+    'POST /api/checkouts/forget': async ({ body }) => {
+      const remote = field(body, 'remote');
+      if (typeof remote !== 'string') return refuse(400, 'bad_request', 'name the origin');
+      await forgetCheckout({ stateDir, remote });
+      return { status: 200, body: { ok: true } };
     },
 
     'GET /api/sessions': async () => {
