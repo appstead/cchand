@@ -2,6 +2,7 @@
 // server for the laptop's `push` and `pull`, and answer with one JSON line the laptop reads.
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { pruneTrash } from './session-trash.js';
 import { connectFiles, runTunnel, serveClient } from './connect.js';
 import { localRunner } from './exec.js';
 import { handoffsIn, isHost, readHandoff } from './handoff.js';
@@ -490,6 +491,8 @@ async function embed(io: Io): Promise<number> {
   const { stateDir } = paths;
   let laptop = await ensureLaptop({ stateDir, hostname: os.hostname() });
   const log = (line: string): void => io.err(`${line}\n`);
+  const pruned = await pruneTrash({ stateDir, nowMs: Date.now() }).catch((e: unknown) => (log(`cchand: the trash could not be emptied: ${e instanceof Error ? e.message : String(e)}`), 0));
+  if (pruned > 0) log(`cchand: ${pruned} session(s) deleted more than 30 days ago are gone for good`);
   const links = new Links((host) => new HostLink({ host, stateDir, log }));
   const known = await knownServers({ stateDir });
   links.sync(known);

@@ -108,6 +108,41 @@ test('localRows: a session here, one away, one waiting for another laptop, one t
   assert.equal((await localRows({ claudeDir: a.claudeDir, stateDir: a.stateDir, nowMs: NOW }))[0]?.state, 'active');
 });
 
+test('localRows: each row carries its name, and a session whose folder is gone says so', async () => {
+  const a = laptopWithSession({ id, oldMs: OLD });
+  const goneDir = path.join(a.repo, 'removed-worktree');
+  const other = sid('c0000000-0000-4000-8000-000000000009');
+  const file = path.join(a.claudeDir, 'projects', folderOf(goneDir), `${other}.jsonl`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ type: 'user', cwd: goneDir, message: { content: 'Fix the bets limit' } })}\n`);
+  fs.utimesSync(file, new Date(OLD - 1000), new Date(OLD - 1000));
+  const rows = await localRows({ claudeDir: a.claudeDir, stateDir: a.stateDir, nowMs: NOW });
+  assert.deepEqual(rows.map((r) => [r.id, r.gone ?? false]), [[id, false], [other, true]]);
+  assert.equal(rows[1]?.title, 'Fix the bets limit');
+  const check = await checkSend({ claudeDir: a.claudeDir, stateDir: a.stateDir, home: a.home, id: other, nowMs: NOW, fork: false });
+  assert.ok(check.ok);
+  const repo = check.checks.find((c) => c.key === 'repo');
+  assert.deepEqual([repo?.ok, repo?.label], [false, 'The folder it ran in is gone, so its code cannot go']);
+  assert.match(repo?.detail ?? '', /removed-worktree was removed or moved/);
+});
+
+test('POST /api/sessions/delete and /restore: by ids only, at most 500; what went and what did not, then back again', async () => {
+  const a = laptopWithSession({ id, oldMs: OLD });
+  const routes = embedRoutes(context({ laptop: MAC, ...a, links: linksOf({}), remoteOf: () => assert.fail() }));
+  for (const body of [null, { ids: [] }, { ids: ['../x'] }, { ids: Array.from({ length: 501 }, () => id) }, { ids: id }]) {
+    assert.equal((await ask(routes, 'POST /api/sessions/delete', body)).status, 400, JSON.stringify(body).slice(0, 60));
+  }
+  const other = sid('c0000000-0000-4000-8000-000000000008');
+  const deleted = await ask(routes, 'POST /api/sessions/delete', { ids: [id, other] });
+  assert.deepEqual(deleted.body, { ok: true, trashed: [id], refused: [{ id: other, reason: 'no_session', message: `no session ${other} on this laptop` }] });
+  assert.equal(fs.existsSync(a.transcript), false);
+  const listed = (await ask(routes, 'GET /api/sessions')).body as { laptop: unknown[] };
+  assert.deepEqual(listed.laptop, []);
+  const back = await ask(routes, 'POST /api/sessions/restore', { ids: [id] });
+  assert.deepEqual(back.body, { ok: true, restored: [id], refused: [] });
+  assert.ok(fs.existsSync(a.transcript));
+});
+
 const failed = (check: Awaited<ReturnType<typeof checkSend>>): string[] => (check.ok ? check.checks.filter((c) => c.ok === false).map((c) => c.key) : [check.reason]);
 
 test('checkSend: each thing that stops a send is told, credentials by file and kind with no value, and nothing is saved', async () => {

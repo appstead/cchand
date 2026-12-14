@@ -82,3 +82,30 @@ test('isActive: written within the last two minutes is active, older is not', as
   assert.equal(isActive({ session: fresh, nowMs: now + 2000 }), false);
   assert.equal(isActive({ session: fresh, nowMs: now + 2000, within: 60 * 60 * 1000 }), true);
 });
+
+test('listSessions: each session goes by the name /rename gave it, else the one Claude Code gave it, else its summary, else its first prompt', async () => {
+  const dir = config();
+  const C = 'c1111111-2222-4333-8444-555555555555';
+  const D = 'd1111111-2222-4333-8444-555555555555';
+  const user = (content: unknown, more: object = {}) => line({ type: 'user', cwd: '/work/api', message: { role: 'user', content }, ...more });
+  write({ dir, folder: '-a', name: `${A}.jsonl`, text: user('<command-name>/clear</command-name>') + user('ignored', { isMeta: true }) + user('Caveat: the messages below…') + user([{ type: 'text', text: '  Fix the   login\nform  ' }]) + user('second prompt') });
+  write({ dir, folder: '-b', name: `${B}.jsonl`, text: user('first') + line({ type: 'summary', summary: 'Login form fixed' }) });
+  write({ dir, folder: '-c', name: `${C}.jsonl`, text: user('first') + line({ type: 'ai-title', aiTitle: 'Old AI title' }) + line({ type: 'summary', summary: 's' }) + line({ type: 'ai-title', aiTitle: 'New AI title' }) });
+  write({ dir, folder: '-d', name: `${D}.jsonl`, text: user('first') + line({ type: 'custom-title', customTitle: 'release 2.x' }) + line({ type: 'ai-title', aiTitle: 'AI' }) });
+  const byId = new Map((await listSessions({ claudeDir: dir })).map((s) => [s.id, s.title]));
+  assert.deepEqual([byId.get(A as never), byId.get(B as never), byId.get(C as never), byId.get(D as never)], ['Fix the login form', 'Login form fixed', 'New AI title', 'release 2.x']);
+});
+
+test('listSessions: a name written near the end of a long transcript is found, and a changed transcript is read again', async () => {
+  const dir = config();
+  const filler = line({ type: 'assistant', message: { content: 'x'.repeat(1000) } }).repeat(800);
+  const file = write({ dir, folder: '-a', name: `${A}.jsonl`, text: line({ type: 'user', cwd: '/work/api', message: { content: 'start here' } }) + filler + line({ type: 'custom-title', customTitle: 'late name' }) });
+  assert.ok(fs.statSync(file).size > 600 * 1024);
+  const [first] = await listSessions({ claudeDir: dir });
+  assert.deepEqual([first?.cwd, first?.title], ['/work/api', 'late name']);
+  fs.appendFileSync(file, line({ type: 'custom-title', customTitle: 'renamed again' }));
+  assert.equal((await listSessions({ claudeDir: dir }))[0]?.title, 'renamed again');
+  const long = 'word '.repeat(100);
+  const other = write({ dir: config(), folder: '-x', name: `${B}.jsonl`, text: line({ type: 'user', cwd: '/w', message: { content: long } }) });
+  assert.equal((await listSessions({ claudeDir: path.dirname(path.dirname(path.dirname(other))) }))[0]?.title?.length, 120);
+});

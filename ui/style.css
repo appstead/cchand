@@ -223,3 +223,22 @@ details.bot { margin: 10px 0; }
 details.bot > summary { cursor: pointer; color: var(--muted); }
 details.bot > .panel { background: var(--bg); padding: 14px 16px; margin: 10px 0; }
 details.bot > .panel h2 { margin-top: 0; font-size: 13px; }
+.toolbar { display: flex; gap: 8px; align-items: center; margin: 0 0 12px; }
+.toolbar input { flex: 1; }
+.picked { display: flex; gap: 8px; align-items: center; margin: 0 0 8px; }
+.picked button { margin: 0; }
+.sessions .pick { width: 28px; padding-right: 0; }
+.sessions .pick input { width: auto; margin: 0; }
+.sessions .name { overflow-wrap: anywhere; }
+body.console .name button.link { background: none; border: 0; padding: 0; margin: 0; color: var(--text); font: inherit; font-weight: 500; text-align: left; cursor: pointer; }
+body.console .name button.link:hover { color: var(--accent); text-decoration: underline; }
+body.console button.bad { background: var(--bad); color: #fff; }
+body.console button.ghost.bad { background: transparent; color: var(--bad); border: 1px solid var(--bad); }
+button.more { display: block; margin: 8px auto 0; }
+ul.plain { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 4px; }
+dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 10px 0; }
+dl.facts dt { color: var(--muted); }
+dl.facts dd { margin: 0; overflow-wrap: anywhere; }
+.banner.notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: var(--panel2); border-color: var(--line); }
+.banner.notice > ul { flex-basis: 100%; margin: 0; }
+.banner.notice button { margin: 0; }

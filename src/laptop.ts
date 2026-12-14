@@ -175,8 +175,10 @@ export async function checkSend({ claudeDir, stateDir, home, id, nowMs, fork }: 
   checks.push({ key: 'active', ok: !active, label: active ? 'Claude is writing it' : 'Claude is not writing it', ...(active && { detail: 'Wait until it stops, or close claude.' }) });
   const away = handoffBlock({ handoff: await readHandoff({ stateDir, id }), fork });
   checks.push({ key: 'here', ok: away === null, label: away === null ? (fork ? 'A copy goes, under a new id' : 'It is on this laptop') : away.message });
-  const code = session.cwd === null ? null : await checkCode({ cwd: session.cwd });
-  if (code === null) checks.push({ key: 'repo', ok: false, label: 'The transcript does not say where it ran' });
+  const gone = session.cwd !== null && (await fs.promises.lstat(session.cwd).catch(() => null)) === null;
+  const code = session.cwd === null || gone ? null : await checkCode({ cwd: session.cwd });
+  if (gone) checks.push({ key: 'repo', ok: false, label: 'The folder it ran in is gone, so its code cannot go', detail: `${session.cwd ?? ''} was removed or moved (a worktree, say).` });
+  else if (code === null) checks.push({ key: 'repo', ok: false, label: 'The transcript does not say where it ran' });
   else if (!code.ok) checks.push({ key: 'repo', ok: false, label: code.reason === 'not_repo' ? `${session.cwd ?? ''} is not in a git repository` : code.reason === 'no_commits' ? 'The repository has no commit yet' : 'The checkout is on no branch (detached HEAD)' });
   else {
     checks.push({ key: 'repo', ok: true, label: `In git, on ${code.branch}` });

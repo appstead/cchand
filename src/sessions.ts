@@ -12,6 +12,8 @@ export interface Session {
   folder: string;
   /** The working directory the session ran in, as its transcript records it; null when no line says. */
   cwd: string | null;
+  /** The name it goes by (see `metaOf`); null when it has none and no prompt yet. */
+  title: string | null;
   size: number;
   mtimeMs: number;
 }
@@ -22,28 +24,83 @@ export function claudeDir({ env, home }: { env: Readonly<Record<string, string |
   return set !== undefined && set !== '' ? set : path.join(home, '.claude');
 }
 
-/** How much of a transcript is read to find its working directory: it is on the first lines that have one. */
-const HEAD_BYTES = 256 * 1024;
+/** How much of a transcript is read from each end: its working directory and first prompt are near its start, the name it goes by near its end. */
+const END_BYTES = 256 * 1024;
+/** The longest name shown: a first prompt is cut there. */
+export const MAX_TITLE = 120;
 
-async function cwdOf(file: string): Promise<string | null> {
+interface Meta {
+  cwd: string | null;
+  title: string | null;
+}
+
+/** Each transcript's working directory and name, read again only once it changed: the list is read every few seconds. */
+const metaCache = new Map<string, { size: number; mtimeMs: number; meta: Meta }>();
+
+const textOf = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v.replace(/\s+/g, ' ').trim().slice(0, MAX_TITLE) : null);
+
+/** What a person typed: not a command's output, a reminder or a caveat Claude Code put in their name. */
+function promptOf(line: Record<string, unknown>): string | null {
+  if (line['type'] !== 'user' || line['isMeta'] === true) return null;
+  const message = line['message'];
+  if (typeof message !== 'object' || message === null || !('content' in message)) return null;
+  const content = message.content;
+  const said = typeof content === 'string' ? content : Array.isArray(content) ? content.map((c: unknown) => (typeof c === 'object' && c !== null && 'type' in c && c.type === 'text' && 'text' in c && typeof c.text === 'string' ? c.text : '')).join(' ') : '';
+  const text = said.trim();
+  return text.startsWith('<') || text.startsWith('Caveat:') ? null : textOf(text);
+}
+
+async function readEnds(file: string, size: number): Promise<{ head: string[]; tail: string[] }> {
   const handle = await fs.promises.open(file, 'r');
   try {
-    const { bytesRead, buffer } = await handle.read(Buffer.alloc(HEAD_BYTES), 0, HEAD_BYTES, 0);
-    const lines = buffer.subarray(0, bytesRead).toString('utf8').split('\n');
-    // The last line may be cut off by the limit: it is not looked at unless the whole file was read.
-    for (const line of bytesRead === HEAD_BYTES ? lines.slice(0, -1) : lines) {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (typeof parsed === 'object' && parsed !== null && 'cwd' in parsed && typeof parsed.cwd === 'string' && parsed.cwd !== '') return parsed.cwd;
-    }
-    return null;
+    const read = async (at: number, length: number): Promise<string> => {
+      const { bytesRead, buffer } = await handle.read(Buffer.alloc(length), 0, length, at);
+      return buffer.subarray(0, bytesRead).toString('utf8');
+    };
+    if (size <= 2 * END_BYTES) return { head: (await read(0, size)).split('\n'), tail: [] };
+    // A line cut by either limit is not looked at.
+    const head = (await read(0, END_BYTES)).split('\n').slice(0, -1);
+    const tail = (await read(size - END_BYTES, END_BYTES)).split('\n').slice(1);
+    return { head, tail };
   } finally {
     await handle.close();
   }
+}
+
+/**
+ * Where the session ran, and the name it goes by: the one given with /rename, else the one Claude Code gave it, else
+ * its summary, else its first prompt. A name written again later wins.
+ */
+async function metaOf(file: string, size: number): Promise<Meta> {
+  const { head, tail } = await readEnds(file, size);
+  let cwd: string | null = null;
+  let prompt: string | null = null;
+  const named: { custom: string | null; ai: string | null; summary: string | null } = { custom: null, ai: null, summary: null };
+  for (const raw of [...head, ...tail]) {
+    if (raw === '') continue;
+    let line: unknown;
+    try {
+      line = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (typeof line !== 'object' || line === null || Array.isArray(line)) continue;
+    const l = line as Record<string, unknown>;
+    if (cwd === null && typeof l['cwd'] === 'string' && l['cwd'] !== '') cwd = l['cwd'];
+    if (l['type'] === 'custom-title') named.custom = textOf(l['customTitle']) ?? named.custom;
+    else if (l['type'] === 'ai-title') named.ai = textOf(l['aiTitle']) ?? named.ai;
+    else if (l['type'] === 'summary') named.summary = textOf(l['summary']) ?? named.summary;
+    else if (prompt === null) prompt = promptOf(l);
+  }
+  return { cwd, title: named.custom ?? named.ai ?? named.summary ?? prompt };
+}
+
+async function cachedMeta(file: string, stat: fs.Stats): Promise<Meta> {
+  const known = metaCache.get(file);
+  if (known !== undefined && known.size === stat.size && known.mtimeMs === stat.mtimeMs) return known.meta;
+  const meta = await metaOf(file, stat.size);
+  metaCache.set(file, { size: stat.size, mtimeMs: stat.mtimeMs, meta });
+  return meta;
 }
 
 /** Every session under `<claude dir>/projects`, the most recently written first. A missing folder is no sessions. */
@@ -57,6 +114,7 @@ export async function listSessions({ claudeDir: dir }: { claudeDir: string }): P
     throw e;
   }
   const found: Session[] = [];
+  const seen = new Set<string>();
   for (const folder of folders) {
     if (!folder.isDirectory()) continue;
     for (const entry of await fs.promises.readdir(path.join(projects, folder.name), { withFileTypes: true })) {
@@ -65,9 +123,12 @@ export async function listSessions({ claudeDir: dir }: { claudeDir: string }): P
       if (id === null) continue;
       const file = path.join(projects, folder.name, entry.name);
       const stat = await fs.promises.stat(file);
-      found.push({ id, file, folder: folder.name, cwd: await cwdOf(file), size: stat.size, mtimeMs: stat.mtimeMs });
+      const { cwd, title } = await cachedMeta(file, stat);
+      seen.add(file);
+      found.push({ id, file, folder: folder.name, cwd, title, size: stat.size, mtimeMs: stat.mtimeMs });
     }
   }
+  for (const file of metaCache.keys()) if (!seen.has(file)) metaCache.delete(file);
   return found.sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
