@@ -28,5 +28,9 @@ export function serverPaths(home: string) {
     laptopSocket: (id: LaptopId): string => at(laptopSocketOf(id)),
     laptopRecord: (id: LaptopId): string => at(`${LAPTOPS}/${id}.json`),
     originOf: (id: SessionId): string => at(`${STATE}/origins/${id}.json`),
+    parked: at(`${STATE}/parked`),
+    parkedOf: (id: SessionId): string => at(`${STATE}/parked/${id}`),
+    moves: at(`${STATE}/moves`),
+    movedOf: (id: SessionId): string => at(`${STATE}/moves/${id}.json`),
   };
 }

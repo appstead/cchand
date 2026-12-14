@@ -3,10 +3,11 @@
 // short line of what Claude asked: never file contents or secrets.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { parseLaptopName } from './laptop-id.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 
-export type EventKind = 'needs-answer' | 'stopped' | 'handed' | 'returned' | 'conflict';
-const KINDS: ReadonlySet<string> = new Set<EventKind>(['needs-answer', 'stopped', 'handed', 'returned', 'conflict']);
+export type EventKind = 'needs-answer' | 'stopped' | 'handed' | 'returned' | 'conflict' | 'parked' | 'moved';
+const KINDS: ReadonlySet<string> = new Set<EventKind>(['needs-answer', 'stopped', 'handed', 'returned', 'conflict', 'parked', 'moved']);
 
 export interface SessionEvent {
   /** UTC, ISO 8601. */
@@ -17,6 +18,8 @@ export interface SessionEvent {
   message?: string;
   /** The repository's name, when cchand wrote the event and knew it. */
   project?: string;
+  /** For `parked` and `moved`: the name of the laptop it waits for, or went to. */
+  laptop?: string;
 }
 
 export const eventsFile = (stateDir: string): string => path.join(stateDir, 'events.jsonl');
@@ -39,6 +42,7 @@ export function parseEvent(line: string): SessionEvent | null {
   }
   if (typeof v !== 'object' || v === null) return null;
   const { at, session, kind, message, project } = v as Record<string, unknown>;
+  const laptop = parseLaptopName((v as Record<string, unknown>)['laptop']);
   const id = parseSessionId(session);
   if (typeof at !== 'string' || !Number.isFinite(Date.parse(at)) || id === null || typeof kind !== 'string' || !KINDS.has(kind)) return null;
   return {
@@ -47,6 +51,7 @@ export function parseEvent(line: string): SessionEvent | null {
     kind: kind as EventKind,
     ...(typeof message === 'string' && { message: message.slice(0, 200) }),
     ...(typeof project === 'string' && /^[A-Za-z0-9._-]{1,100}$/.test(project) && { project }),
+    ...(laptop !== null && { laptop }),
   };
 }
 

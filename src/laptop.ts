@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import { exportCode, importCode, suggestBase } from './code.js';
 import type { ExecResult } from './exec.js';
 import { Git } from './git.js';
+import { remoteOf } from './git-remote.js';
 import { readHandoff, recordHandoff } from './handoff.js';
 import type { Laptop } from './laptop-id.js';
 import { sha256File } from './hash.js';
@@ -119,7 +120,7 @@ export async function pushSession({ claudeDir, stateDir, home, remote, cli, nowM
       manifest: {
         id: session.id,
         transcriptSha256: sha256,
-        code: { repo, subdir, branch: code.branch, head: code.head, base: code.base, bundle: code.bundle !== null },
+        code: { repo, subdir, branch: code.branch, head: code.head, base: code.base, bundle: code.bundle !== null, remote: await remoteOf(top.stdout.trim()) },
         settings: settings.manifest,
       },
     });

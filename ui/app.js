@@ -84,7 +84,7 @@ function ago(iso) {
 
 const short = (id) => id.slice(0, 8);
 
-const STATE_LABEL = { active: 'active', idle: 'idle', handed: 'handed', running: 'running', waiting: 'waiting for you', stopped: 'stopped' };
+const STATE_LABEL = { active: 'active', idle: 'idle', handed: 'handed', running: 'running', waiting: 'waiting for you', stopped: 'stopped', parked: 'waiting for a laptop' };
 
 const store = { status: null, sessions: null, laptops: null, timer: null };
 
@@ -222,6 +222,7 @@ function serverView() {
     ['Waiting for you', here.filter((r) => r.state === 'waiting'), 'warn'],
     ['Running', here.filter((r) => r.state === 'running'), 'ok'],
     ['Idle', here.filter((r) => r.state === 'idle' || r.state === 'stopped'), 'muted'],
+    ['Waiting for a laptop', here.filter((r) => r.state === 'parked'), 'muted'],
   ];
   const body =
     store.sessions === null

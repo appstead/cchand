@@ -9,6 +9,8 @@ import { pullSession, pushSession, type Failure } from './laptop.js';
 import { ensureLaptop, MAX_NAME, parseLaptopId, parseLaptopName, renameLaptop, type Laptop } from './laptop-id.js';
 import { connectedLaptops, helloLaptop, knownLaptops, recordOrigin } from './laptops.js';
 import { takeLock } from './lock.js';
+import { bundleFor, parkArrived, parkRunning, taken, unpark } from './parked.js';
+import { pruneMoves } from './parked-records.js';
 import { shellQuote, sshRemote } from './remote.js';
 import { accept, release, releaseDone } from './server.js';
 import { projectHere, recordMove } from './moves.js';
@@ -209,11 +211,27 @@ export async function acceptCommand(args: readonly string[], io: Io): Promise<nu
   return answer(io, { ...r, trust }, true);
 }
 
+/** A laptop that ever connected here, by its id; the answer to give when the id names none. */
+async function knownLaptop({ io, value }: { io: Io; value: string | true | undefined }): Promise<Laptop | number> {
+  const id = parseLaptopId(value);
+  const known = id === null ? undefined : (await knownLaptops({ home: io.home })).find((l) => l.id === id);
+  if (known === undefined) return answer(io, { ok: false, reason: 'unknown_laptop', message: 'no laptop with this id has connected to this server' }, false);
+  return { id: known.id, name: known.name };
+}
+
 export async function releaseCommand(args: readonly string[], io: Io): Promise<number> {
-  const flags = parseFlags(args, { '--done': 'flag' });
+  const flags = parseFlags(args, { '--done': 'flag', '--for': 'value' });
   if (typeof flags === 'string') return (io.err(`${flags}\n`), 2);
   const id = sessionArg(flags, io, { required: true });
   if (id === 'bad' || id === null) return 2;
+  if (flags.options.has('--for')) {
+    const forLaptop = await knownLaptop({ io, value: flags.options.get('--for') });
+    if (typeof forLaptop === 'number') return forLaptop;
+    const project = await projectHere({ home: io.home, id });
+    const r = await parkRunning({ home: io.home, id, runner: localRunner, nowMs: Date.now(), forLaptop });
+    if (r.ok) await recordMove({ home: io.home, id, kind: 'parked', nowMs: Date.now(), project, laptop: forLaptop.name });
+    return answer(io, r, r.ok);
+  }
   if (!flags.options.has('--done')) {
     const r = await release({ home: io.home, id, runner: localRunner, nowMs: Date.now() });
     return answer(io, r, r.ok);
@@ -225,10 +243,65 @@ export async function releaseCommand(args: readonly string[], io: Io): Promise<n
   return answer(io, r, r.ok);
 }
 
-/** `cchand laptop hello --id <id> --name <name>`: a laptop's `connect` says who it is before it opens its tunnel. */
+/** `cchand park <id> --for <laptop id> [--from <laptop id> --name <its name>]`: what a laptop uploaded waits for another. */
+export async function parkCommand(args: readonly string[], io: Io): Promise<number> {
+  const flags = parseFlags(args, { '--for': 'value', '--from': 'value', '--name': 'value' });
+  if (typeof flags === 'string') return answer(io, { ok: false, reason: 'bad_request', message: flags }, false);
+  const id = sessionArg(flags, io, { required: true });
+  if (id === 'bad' || id === null) return 2;
+  const from = laptopFlags(flags);
+  if (from === 'bad') return answer(io, { ok: false, reason: 'bad_laptop', message: `the laptop is named by its id and a name of 1 to ${MAX_NAME} characters` }, false);
+  const forLaptop = await knownLaptop({ io, value: flags.options.get('--for') });
+  if (typeof forLaptop === 'number') return forLaptop;
+  const r = await parkArrived({ home: io.home, id, nowMs: Date.now(), forLaptop, from: from.laptop });
+  if (r.ok) await recordMove({ home: io.home, id, kind: 'parked', nowMs: Date.now(), project: r.parked.repo, laptop: forLaptop.name });
+  return answer(io, r, r.ok);
+}
+
+/** `cchand unpark <id>`: a session that waits for a laptop runs here (again). */
+export async function unparkCommand(args: readonly string[], io: Io): Promise<number> {
+  const flags = parseFlags(args, {});
+  if (typeof flags === 'string') return answer(io, { ok: false, reason: 'bad_request', message: flags }, false);
+  const id = sessionArg(flags, io, { required: true });
+  if (id === 'bad' || id === null) return 2;
+  const r = await unpark({ home: io.home, id, runner: localRunner, cli: io.cli });
+  if (!r.ok || r.again === true) return answer(io, r, r.ok);
+  const trust = await acceptTrust({ runner: localRunner, id, worktree: serverPaths(io.home).workOf(id), repo: r.repo, pause: realPause });
+  await recordMove({ home: io.home, id, kind: 'handed', nowMs: Date.now(), project: await projectHere({ home: io.home, id }) });
+  return answer(io, { ...r, trust }, true);
+}
+
+/** `cchand bundle <id> --have <commit>…`: packs a waiting session for the laptop that takes it. */
+export async function bundleCommand(args: readonly string[], io: Io): Promise<number> {
+  const flags = parseFlags(args, { '--have': 'flag' });
+  if (typeof flags === 'string') return answer(io, { ok: false, reason: 'bad_request', message: flags }, false);
+  const [word, ...have] = flags.positional;
+  const id = parseSessionId(word);
+  if (id === null) return answer(io, { ok: false, reason: 'bad_request', message: 'cchand bundle <session id> --have <commit>…' }, false);
+  const r = await bundleFor({ home: io.home, id, have });
+  return answer(io, r, r.ok);
+}
+
+/** `cchand taken <id> --by <laptop id>`: the laptop has the session; the server lets it go and remembers where. */
+export async function takenCommand(args: readonly string[], io: Io): Promise<number> {
+  const flags = parseFlags(args, { '--by': 'value' });
+  if (typeof flags === 'string') return answer(io, { ok: false, reason: 'bad_request', message: flags }, false);
+  const id = sessionArg(flags, io, { required: true });
+  if (id === 'bad' || id === null) return 2;
+  const by = await knownLaptop({ io, value: flags.options.get('--by') });
+  if (typeof by === 'number') return by;
+  const r = await taken({ home: io.home, id, by, nowMs: Date.now() });
+  return answer(io, r, r.ok);
+}
+
+/**
+ * `cchand laptop hello --id <id> --name <name>`: a laptop's `connect` says who it is before it opens its tunnel.
+ * `cchand laptop list`: the laptops that ever connected here, for `push --for` to name one.
+ */
 export async function laptopCommand(args: readonly string[], io: Io): Promise<number> {
   const [sub, ...rest] = args;
-  if (sub !== 'hello') return answer(io, { ok: false, reason: 'bad_request', message: 'cchand laptop hello --id <laptop id> --name <name>' }, false);
+  if (sub === 'list' && rest.length === 0) return answer(io, { ok: true, laptops: await knownLaptops({ home: io.home }) }, true);
+  if (sub !== 'hello') return answer(io, { ok: false, reason: 'bad_request', message: 'cchand laptop hello --id <laptop id> --name <name> | cchand laptop list' }, false);
   const flags = parseFlags(rest, { '--id': 'value', '--name': 'value' });
   if (typeof flags === 'string') return answer(io, { ok: false, reason: 'bad_request', message: flags }, false);
   const id = parseLaptopId(flags.options.get('--id'));
@@ -239,6 +312,7 @@ export async function laptopCommand(args: readonly string[], io: Io): Promise<nu
 }
 
 export const DEFAULT_PORT = 7433;
+const DAY_MS = 24 * 60 * 60_000;
 
 /**
  * Where the UI may listen: loopback, or a Tailscale address (100.64.0.0/10, fd7a:115c:a1e0::/48). Never a wildcard
@@ -305,6 +379,10 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
     }),
   ];
   for (const w of watches) w.start();
+  const prune = (): void => void pruneMoves({ home: io.home, nowMs: Date.now() }).catch((e: unknown) => log(`cchand serve: forgetting old moves: ${e instanceof Error ? e.message : String(e)}`));
+  prune();
+  const pruning = setInterval(prune, DAY_MS);
+  pruning.unref();
   io.out(`cchand UI: http://${shown}:${port}\n`);
   if (listen === '127.0.0.1' || listen === '::1' || listen === 'localhost') io.out(`  from the laptop: ssh -N -L ${port}:${listen === '::1' ? '[::1]' : '127.0.0.1'}:${port} <this host>, then http://localhost:${port}\n`);
   io.out(codeLine(await createPairing({ stateDir, nowMs: Date.now() })));
@@ -315,6 +393,7 @@ export async function serve(args: readonly string[], io: Io): Promise<number> {
   });
   notifier.stop();
   for (const w of watches) w.stop();
+  clearInterval(pruning);
   tunnel.dispose();
   bot.stop();
   await servers.close();

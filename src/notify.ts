@@ -13,7 +13,7 @@ export interface Notice {
   query?: string;
 }
 
-const KIND_OF: Readonly<Record<SessionEvent['kind'], NoticeKind>> = { 'needs-answer': 'needs-answer', stopped: 'finished', handed: 'moved', returned: 'moved', conflict: 'moved' };
+const KIND_OF: Readonly<Record<SessionEvent['kind'], NoticeKind>> = { 'needs-answer': 'needs-answer', stopped: 'finished', handed: 'moved', returned: 'moved', conflict: 'moved', parked: 'moved', moved: 'moved' };
 
 /** The words for an event; `project` names the session, its short id when there is none. */
 export function noticeOf({ event, project }: { event: SessionEvent; project: string | null }): Notice {
@@ -30,6 +30,10 @@ export function noticeOf({ event, project }: { event: SessionEvent; project: str
       return { kind, text: `⬅️ Back on the laptop · ${name}` };
     case 'conflict':
       return { kind, text: `⚠️ Conflict on return · ${name}\nBoth copies went on: the laptop's as it was, the server's as a new session.` };
+    case 'parked':
+      return { kind, query: `session=${event.session}`, text: `🅿️ ${name} waits for ${event.laptop ?? 'a laptop'}` };
+    case 'moved':
+      return { kind, text: `➡️ ${name} went to ${event.laptop ?? 'another laptop'}` };
   }
 }
 

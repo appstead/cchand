@@ -8,6 +8,16 @@ import { repoOfWorktree } from './web-sessions.js';
 /** The repository of a session that runs here; null once its checkout is gone. */
 export const projectHere = ({ home, id }: { home: string; id: SessionId }): Promise<string | null> => repoOfWorktree(serverPaths(home).workOf(id));
 
-export async function recordMove({ home, id, kind, nowMs, project }: { home: string; id: SessionId; kind: Extract<EventKind, 'handed' | 'returned' | 'conflict'>; nowMs: number; project: string | null }): Promise<void> {
-  await appendEvent({ stateDir: serverPaths(home).state, event: { at: new Date(nowMs).toISOString(), session: id, kind, ...(project !== null && { project }) } });
+export interface MoveArgs {
+  home: string;
+  id: SessionId;
+  kind: Extract<EventKind, 'handed' | 'returned' | 'conflict' | 'parked' | 'moved'>;
+  nowMs: number;
+  project: string | null;
+  /** For `parked` and `moved`: the laptop's name. */
+  laptop?: string;
+}
+
+export async function recordMove({ home, id, kind, nowMs, project, laptop }: MoveArgs): Promise<void> {
+  await appendEvent({ stateDir: serverPaths(home).state, event: { at: new Date(nowMs).toISOString(), session: id, kind, ...(project !== null && { project }), ...(laptop !== undefined && { laptop }) } });
 }

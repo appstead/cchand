@@ -2,7 +2,7 @@
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
-import { appendEvent, eventsFile, eventsSince, type SessionEvent } from '../src/events.js';
+import { appendEvent, eventsFile, eventsSince, parseEvent, type SessionEvent } from '../src/events.js';
 import { laptopNotice, laptopNotices, loginNotice, Notifier, noticeOf, type Notice } from '../src/notify.js';
 import { listening, Watch } from '../src/watch.js';
 import * as net from 'node:net';
@@ -182,4 +182,10 @@ test('laptopNotices: each laptop that came or went is told by its name; one no l
   assert.deepEqual(laptopNotices({ from: '', to: [MAC.id, LINUX.id].sort().join(','), laptops }).length, 2);
   assert.deepEqual(laptopNotices({ from: MAC.id, to: MAC.id, laptops }), []);
   assert.deepEqual(laptopNotices({ from: '', to: 'a674947e-59dc-49d6-9e65-d665e9ae4821', laptops: [] }).map((n) => n.text), ['💻 A laptop connected']);
+});
+
+test('noticeOf: a session that waits for a laptop, and one that went to it, are told with the laptop by name', () => {
+  assert.deepEqual(noticeOf({ event: ev(A, 'parked', { project: 'shop', laptop: 'thinkpad' }), project: null }), { kind: 'moved', query: `session=${A}`, text: '🅿️ shop waits for thinkpad' });
+  assert.deepEqual(noticeOf({ event: ev(A, 'moved', { project: 'shop', laptop: 'thinkpad' }), project: null }), { kind: 'moved', text: '➡️ shop went to thinkpad' });
+  assert.equal(parseEvent(JSON.stringify({ at, session: A, kind: 'moved', laptop: 'evil‮name' }))?.laptop, undefined, 'a name out of form is left out');
 });
