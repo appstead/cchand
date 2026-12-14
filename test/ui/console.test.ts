@@ -9,7 +9,7 @@ GlobalRegistrator.register({ url: 'http://127.0.0.1:4000/?token=t0ken-abcdefghij
 type Reply = { status: number; json: any };
 type Call = (method: string, path: string, body?: unknown) => Promise<Reply>;
 interface Console {
-  startConsole(args: { root: HTMLElement; call: Call; page: string; openUrl: (url: string) => void; wait?: number; connectingEvery?: number }): { first: Promise<void>; stop: () => void };
+  startConsole(args: { root: HTMLElement; call: Call; page: string; openUrl: (url: string) => void; wait?: number; listEvery?: number; connectingEvery?: number }): { first: Promise<void>; stop: () => void };
 }
 interface Host {
   takeToken(): { token: string; page: string; embedded: boolean };
@@ -77,14 +77,14 @@ const buttonIn = (scope: ParentNode, label: string | RegExp): HTMLButtonElement 
 const rowOf = (id: string): HTMLElement | null => document.querySelector(`tr[data-id="${id}"]`);
 const dialog = (): HTMLElement | null => document.querySelector('.modal');
 
-async function shown(routes: Record<string, (body: any) => object | [number, object]>, { page = 'sessions', hash = '' } = {}) {
+async function shown(routes: Record<string, (body: any) => object | [number, object]>, { page = 'sessions', hash = '', listEvery = 60_000 } = {}) {
   document.body.replaceChildren();
   location.hash = hash;
   const root = document.createElement('div');
   document.body.append(root);
   const f = fake({ ...base, ...routes });
   const opened: string[] = [];
-  const c = startConsole({ root, call: f.call, page, openUrl: (u) => opened.push(u), wait: 0, connectingEvery: 10 });
+  const c = startConsole({ root, call: f.call, page, openUrl: (u) => opened.push(u), wait: 0, listEvery, connectingEvery: 10 });
   await c.first;
   return { ...f, root, opened, stop: c.stop };
 }
@@ -381,6 +381,163 @@ test('servers: link state, the phone switch (and who holds it), a hint from Clau
     name.form!.dispatchEvent(new Event('submit', { cancelable: true }));
     await until(() => s.asked.some((a) => a.key === 'POST /api/me/name'), 'the rename');
     assert.deepEqual(s.asked.find((a) => a.key === 'POST /api/me/name')?.body, { name: 'work mac' });
+  } finally {
+    s.stop();
+  }
+});
+
+/** This laptop's sessions, as many as asked: named, some in other states, one whose folder is gone. */
+function many(n: number) {
+  const id = (i: number) => `b0000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+  const laptop: Record<string, unknown>[] = Array.from({ length: n }, (_, i) => row(id(i), { state: 'idle', title: `Task number ${i}`, project: i % 2 === 0 ? 'api' : 'web', cwd: i % 2 === 0 ? '/w/api' : '/w/web' }));
+  laptop[1] = { ...laptop[1]!, state: 'active' };
+  laptop[2] = { ...laptop[2]!, state: 'away', host: 'oracle' };
+  laptop[3] = { ...laptop[3]!, gone: true, cwd: '/cache/worktrees/rgs-508', title: 'Bets limit' };
+  laptop[4] = { ...laptop[4]!, state: 'moved', movedTo: 'thinkpad' };
+  return { id, laptop };
+}
+const laptopRows = (root: HTMLElement): string[] => [...root.querySelectorAll('section.group:has(> h2) tr[data-id]')].filter((tr) => tr.closest('section')?.querySelector('h2')?.textContent?.startsWith('This laptop')).map((tr) => tr.getAttribute('data-id') ?? '');
+const searchBox = (root: HTMLElement): HTMLInputElement => root.querySelector<HTMLInputElement>('input[data-keep="search"]')!;
+function type(input: HTMLInputElement, value: string): void {
+  input.focus();
+  input.value = value;
+  input.setSelectionRange(value.length, value.length);
+  input.dispatchEvent(new Event('input'));
+}
+
+test('sessions: each row goes by its name; a search narrows every list by name, project, folder or id; the filter by state; the first 30, then all', async () => {
+  const { id, laptop } = many(40);
+  const s = await shown({ 'GET /api/sessions': () => list({ laptop }) });
+  try {
+    assert.equal(laptopRows(s.root).length, 30);
+    assert.match(text(rowOf(id(0))), /^Task number 0api · b0000000/);
+    buttonIn(s.root, 'Show all 40')!.click();
+    assert.equal(laptopRows(s.root).length, 40);
+    type(searchBox(s.root), 'number 1');
+    assert.deepEqual(laptopRows(s.root), [1, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 31].map(id), 'every word, anywhere: the name or the id');
+    type(searchBox(s.root), 'WEB number 1');
+    assert.deepEqual(laptopRows(s.root), [1, 11, 13, 15, 17, 19, 21, 31].map(id));
+    assert.match(text([...s.root.querySelectorAll('section.group h2')].find((h) => text(h).startsWith('This laptop'))), /· 8 of 40/);
+    type(searchBox(s.root), 'worktrees/rgs');
+    assert.deepEqual(laptopRows(s.root), [id(3)]);
+    assert.match(text(rowOf(id(3))), /Bets limit.*its folder is gone/);
+    type(searchBox(s.root), 'migration');
+    assert.deepEqual(laptopRows(s.root), []);
+    assert.ok(rowOf(ids.run), "a server's session matches by its question");
+    assert.equal(rowOf(ids.theirs), null);
+    assert.match(text(s.root), /No session of this laptop matches/);
+    searchBox(s.root).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    assert.equal(laptopRows(s.root).length, 30, 'Escape clears it');
+    const filter = s.root.querySelector<HTMLSelectElement>('select[data-keep="filter"]')!;
+    assert.deepEqual([...filter.options].map((o) => o.textContent), ['All (40)', 'Here (38)', 'On a server (1)', 'Moved on (1)', 'Folder gone (1)']);
+    for (const [v, want] of [['gone', [id(3)]], ['away', [id(2)]], ['moved', [id(4)]]] as const) {
+      const f = s.root.querySelector<HTMLSelectElement>('select[data-keep="filter"]')!;
+      f.value = v;
+      f.dispatchEvent(new Event('change'));
+      assert.deepEqual(laptopRows(s.root), want, v);
+    }
+  } finally {
+    s.stop();
+  }
+});
+
+test('sessions: the list read again every few seconds keeps the search typed in, its focus and caret, the filter and the picks', async () => {
+  const { id, laptop } = many(8);
+  const s = await shown({ 'GET /api/sessions': () => list({ laptop }) }, { listEvery: 15 });
+  try {
+    const reads = () => s.asked.filter((a) => a.key === 'GET /api/sessions').length;
+    s.root.querySelector<HTMLInputElement>(`tr[data-id="${id(5)}"] .pick input`)!.click();
+    type(searchBox(s.root), 'task');
+    searchBox(s.root).setSelectionRange(2, 2);
+    const before = reads();
+    await until(() => reads() >= before + 2, 'read again');
+    await new Promise((r) => setTimeout(r, 5));
+    const box = searchBox(s.root);
+    assert.equal(document.activeElement, box);
+    assert.deepEqual([box.value, box.selectionStart], ['task', 2]);
+    assert.ok(s.root.querySelector<HTMLInputElement>(`tr[data-id="${id(5)}"] .pick input`)!.checked);
+    assert.match(text(s.root.querySelector('.picked')), /1 picked/);
+  } finally {
+    s.stop();
+  }
+});
+
+test('sessions: pick one, some or every one shown (not one Claude writes or one away), delete them after asking, then Undo puts them back', async () => {
+  const { id, laptop } = many(8);
+  let rows = laptop;
+  const s = await shown({
+    'GET /api/sessions': () => list({ laptop: rows }),
+    'POST /api/sessions/delete': (body: { ids: string[] }) => {
+      rows = rows.filter((r) => !body.ids.slice(1).includes(r['id'] as string));
+      return { ok: true, trashed: body.ids.slice(1), refused: [{ id: body.ids[0], reason: 'busy', message: `${body.ids[0]} is being sent or brought back` }] };
+    },
+    'POST /api/sessions/restore': (body: { ids: string[] }) => ((rows = laptop), { ok: true, restored: body.ids, refused: [] }),
+  });
+  try {
+    const box = (i: number) => s.root.querySelector<HTMLInputElement>(`tr[data-id="${id(i)}"] .pick input`)!;
+    assert.deepEqual([box(1).disabled, box(2).disabled, box(4).disabled, box(0).disabled], [true, true, false, false]);
+    type(searchBox(s.root), 'api');
+    const all = s.root.querySelector<HTMLInputElement>('th.pick input')!;
+    all.click();
+    assert.match(text(s.root.querySelector('.picked')), /^3 picked/, 'the api ones that can go: 0, 4, 6');
+    box(0).click();
+    assert.ok(s.root.querySelector<HTMLInputElement>('th.pick input')!.indeterminate);
+    box(0).click();
+    buttonIn(s.root.querySelector('.picked')!, 'Delete…')!.click();
+    assert.match(text(dialog()), /Delete 3 sessions\?.*Task number 0.*Task number 4.*Task number 6.*30 days in cchand’s trash/);
+    buttonIn(dialog()!, 'Cancel')!.click();
+    assert.equal(s.asked.filter((a) => a.key === 'POST /api/sessions/delete').length, 0, 'nothing deleted without a yes');
+    buttonIn(s.root.querySelector('.picked')!, 'Delete…')!.click();
+    buttonIn(dialog()!, 'Delete 3')!.click();
+    await until(() => s.root.querySelector('.banner.notice'), 'deleted notice');
+    assert.deepEqual(s.asked.find((a) => a.key === 'POST /api/sessions/delete')?.body, { ids: [id(0), id(4), id(6)] });
+    assert.match(text(s.root.querySelector('.banner.notice')), /Deleted 2 sessions\.Undo×.*is being sent or brought back/);
+    assert.doesNotMatch(text(s.root.querySelector('.banner.notice')), /null/);
+    await until(() => rowOf(id(4)) === null, 'the list read again');
+    assert.match(text(s.root.querySelector('.picked')), /^1 picked/, 'the one refused stays picked');
+    buttonIn(s.root.querySelector('.banner.notice')!, 'Undo')!.click();
+    await until(() => /Put back 2 sessions/.test(text(s.root.querySelector('.banner.notice'))), 'put back');
+    assert.deepEqual(s.asked.find((a) => a.key === 'POST /api/sessions/restore')?.body, { ids: [id(4), id(6)] });
+    await until(() => rowOf(id(4)), 'back in the list');
+  } finally {
+    s.stop();
+  }
+});
+
+test('sessions: a name opens its details, with the command that resumes it; one whose folder is gone says so and makes it again first', async () => {
+  const { id, laptop } = many(6);
+  laptop[0] = { ...laptop[0]!, cwd: "/w/it's api" };
+  const s = await shown({ 'GET /api/sessions': () => list({ laptop }) });
+  try {
+    buttonIn(rowOf(id(0))!, 'Task number 0')!.click();
+    assert.match(text(dialog()), /Task number 0ProjectapiFolder\/w\/it's apiIdb0000000-0000-4000-8000-000000000000Updated/);
+    assert.equal(text(dialog()?.querySelector('.copy code')), `cd '/w/it'\\''s api' && claude --resume ${id(0)}`);
+    buttonIn(dialog()!, 'Delete…')!.click();
+    assert.match(text(dialog()), /Delete this session\?.*Task number 0/);
+    buttonIn(dialog()!, 'Cancel')!.click();
+    buttonIn(rowOf(id(3))!, 'Bets limit')!.click();
+    assert.match(text(dialog()), /Its folder is gone/);
+    assert.equal(text(dialog()?.querySelector('.copy code')), `mkdir -p '/cache/worktrees/rgs-508' && cd '/cache/worktrees/rgs-508' && claude --resume ${id(3)}`);
+    buttonIn(dialog()!, 'Close')!.click();
+    buttonIn(rowOf(id(1))!, 'Task number 1')!.click();
+    assert.equal(buttonIn(dialog()!, 'Delete…'), null, 'not one Claude writes');
+    buttonIn(dialog()!, 'Close')!.click();
+  } finally {
+    s.stop();
+  }
+});
+
+test('sessions: / goes to the search, but not while another field is typed in', async () => {
+  const s = await shown({});
+  try {
+    document.body.focus();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '/' }));
+    assert.equal(document.activeElement, searchBox(s.root));
+    const other = document.createElement('input');
+    document.body.append(other);
+    other.focus();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '/' }));
+    assert.equal(document.activeElement, other);
   } finally {
     s.stop();
   }

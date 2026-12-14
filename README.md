@@ -44,7 +44,11 @@ dashboard, then allow its program to run. It adds two pages:
 
 - **Sessions**: this laptop's sessions, each server's, those waiting on a server for this laptop, and those of your
   other laptops, with Send, Bring back, Move to laptop and Take here, each shown step by step. A session on a server
-  opens with its transcript, Claude's pane and a reply box.
+  opens with its transcript, Claude's pane and a reply box. Each session goes by its name (the one `/rename` gave it,
+  else Claude Code's, else its first prompt); a search (`/`) finds sessions by name, project, folder or id, a filter by
+  state (one whose folder is gone, say). A name opens the session's details and the command that resumes it. Sessions
+  picked, or every one shown, can be deleted: they leave `claude --resume`'s list and wait 30 days in
+  `~/.cchand/trash`, from where Undo puts them back.
 - **Servers**: the servers this laptop talks to (add one by its ssh host, or from Claudestrator's machines), how each
   link is, Claude's sign-in there, its Telegram bot (token, pairing, what it tells you) and the Mini App's tunnel, and
   a switch that keeps this laptop reachable from the phone while Claudestrator is open.

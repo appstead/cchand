@@ -13,6 +13,7 @@ import type { Remote } from './remote.js';
 import { chooseCheckout, forgetCheckout, listCheckouts } from './checkouts.js';
 import { addServer, claudestratorMachines, knownServers, readServers, removeServer, setReachableForPhone, type Server } from './servers.js';
 import { parseSessionId, type SessionId } from './session-id.js';
+import { MAX_TRASHED, restoreSessions, trashSessions } from './session-trash.js';
 import { takeSession, TAKE_STEPS } from './take.js';
 import type { Job, JobFailure, Jobs, JobWork } from './web-jobs.js';
 
@@ -36,6 +37,14 @@ export interface EmbedContext {
 
 const field = (body: unknown, key: string): unknown => (typeof body === 'object' && body !== null && key in body ? (body as Record<string, unknown>)[key] : undefined);
 const refuse = (status: number, reason: string, message: string): EmbedReply => ({ status, body: { ok: false, reason, message } });
+
+/** `{ ids: [...] }`: session ids, none out of form, at least one and not too many; else null. */
+function idsOf(body: unknown): SessionId[] | null {
+  const v = field(body, 'ids');
+  if (!Array.isArray(v) || v.length === 0 || v.length > MAX_TRASHED) return null;
+  const ids = v.map(parseSessionId);
+  return ids.every((id): id is SessionId => id !== null) ? ids : null;
+}
 
 /** A failure for the page: credentials by file, line and kind, never the value. */
 function jobFailure(f: Failure): { ok: false } & JobFailure {
@@ -238,6 +247,20 @@ export function embedRoutes(ctx: EmbedContext): EmbedRoutes {
     },
 
     /** Bring a session of this laptop back from the server it went to. */
+    /** Deletes sessions of this laptop: into cchand's trash, from where `restore` puts them back. */
+    'POST /api/sessions/delete': async ({ body }) => {
+      const ids = idsOf(body);
+      if (ids === null) return refuse(400, 'bad_request', `name up to ${MAX_TRASHED} sessions by their ids`);
+      const r = await trashSessions({ claudeDir: ctx.claudeDir, stateDir, ids, nowMs: ctx.nowMs(), busy: (id) => jobs.runningFor(id) !== undefined });
+      return { status: 200, body: { ok: true, ...r } };
+    },
+
+    'POST /api/sessions/restore': async ({ body }) => {
+      const ids = idsOf(body);
+      if (ids === null) return refuse(400, 'bad_request', `name up to ${MAX_TRASHED} sessions by their ids`);
+      return { status: 200, body: { ok: true, ...(await restoreSessions({ stateDir, ids })) } };
+    },
+
     'POST /api/bring-back': async ({ body }) => {
       const id = parseSessionId(field(body, 'id'));
       if (id === null) return refuse(400, 'bad_request', 'name the session by its id');

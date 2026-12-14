@@ -34,7 +34,7 @@ export async function recordHandoff({ stateDir, handoff }: { stateDir: string; h
   await writeAtomic({ target: fileOf({ stateDir, id: handoff.id }), data: `${JSON.stringify(handoff)}\n`, mode: 0o644 });
 }
 
-function parseHandoff(value: unknown): Handoff | null {
+export function parseHandoff(value: unknown): Handoff | null {
   if (typeof value !== 'object' || value === null) return null;
   const v: Record<string, unknown> = { ...value };
   const id = parseSessionId(v['id']);

@@ -1,6 +1,7 @@
 // The plugin's one list: this laptop's sessions (read here), each server's (through its link), the ones that wait on a
 // server for this laptop, and those of other laptops as the servers list them, each laptop once however many servers
 // it is connected to. What a server says arrives as `unknown` and is narrowed here; an entry out of form is left out.
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { allHandoffs } from './handoff.js';
 import { parseLaptopId, parseLaptopName, type Laptop } from './laptop-id.js';
@@ -14,6 +15,10 @@ export interface LocalRow {
   state: 'active' | 'idle' | 'away' | 'waiting' | 'moved';
   project: string | null;
   cwd: string | null;
+  /** The name it goes by: /rename's, Claude Code's, else its first prompt. */
+  title: string | null;
+  /** Its working directory is not there any more (a worktree removed, say): its code cannot be sent. */
+  gone?: true;
   /** UTC, ISO 8601. */
   updatedAt: string;
   /** The ssh host it went to. */
@@ -25,9 +30,11 @@ export interface LocalRow {
 export async function localRows({ claudeDir, stateDir, nowMs }: { claudeDir: string; stateDir: string; nowMs: number }): Promise<LocalRow[]> {
   const [sessions, handoffs] = await Promise.all([listSessions({ claudeDir }), allHandoffs({ stateDir })]);
   const away = new Map(handoffs.map((h) => [h.id, h]));
-  return sessions.slice(0, MAX_ROWS).map((s): LocalRow => {
+  const shown = sessions.slice(0, MAX_ROWS);
+  const gone = await Promise.all(shown.map(async (s) => s.cwd !== null && (await fs.promises.lstat(s.cwd).catch(() => null)) === null));
+  return shown.map((s, i): LocalRow => {
     const h = away.get(s.id);
-    const base = { id: s.id, project: s.cwd === null ? null : path.basename(s.cwd), cwd: s.cwd, updatedAt: new Date(s.mtimeMs).toISOString() };
+    const base = { id: s.id, project: s.cwd === null ? null : path.basename(s.cwd), cwd: s.cwd, title: s.title, ...(gone[i] === true && { gone: true as const }), updatedAt: new Date(s.mtimeMs).toISOString() };
     if (h === undefined) return { ...base, state: isActive({ session: s, nowMs }) ? 'active' : 'idle' };
     if (h.moved !== undefined) return { ...base, state: 'moved', host: h.host, movedTo: h.moved.to };
     return h.for === undefined ? { ...base, state: 'away', host: h.host } : { ...base, state: 'waiting', host: h.host, for: h.for };

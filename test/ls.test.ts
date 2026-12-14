@@ -7,7 +7,7 @@ import type { Session } from '../src/sessions.js';
 const id = parseSessionId('a674947e-59dc-49d6-9e65-d665e9ae4821');
 assert.ok(id);
 const now = Date.parse('2026-12-07T12:00:00Z');
-const session = (patch: Partial<Session>): Session => ({ id, file: '/f', folder: '-work-api', cwd: '/work/api', size: 1, mtimeMs: now - 30_000, ...patch });
+const session = (patch: Partial<Session>): Session => ({ id, file: '/f', folder: '-work-api', cwd: '/work/api', title: null, size: 1, mtimeMs: now - 30_000, ...patch });
 
 test('formatSessions: id, state, age and cwd per line', () => {
   assert.equal(formatSessions({ sessions: [session({})], nowMs: now }), `${id}  active  30s ago   /work/api\n`);
