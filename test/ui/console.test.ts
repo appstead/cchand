@@ -583,3 +583,50 @@ test("tasks: Claudestrator's tasks of each server, a returned one says for whom;
     s.stop();
   }
 });
+
+test('tasks: each task has what can be done to it there; Bring here asks first; an answer that goes out asks again, then is sent with yes', async () => {
+  const task = (id: string, over: object = {}) => ({ id, title: `Task ${id}`, status: 'Running', state: 'running', scenario: 'deliver', updatedAt: AT, offeredTo: null, ...over });
+  const tasks = { ok: true, servers: [{ server: 'oracle', machine: 'oracle', tasks: [task('CP-1384'), task('T-W', { status: 'Confirm push', state: 'waiting' }), task('T-S', { status: 'Stopped', state: 'stopped' }), task('T-O', { status: 'Stopped', state: 'stopped', offeredTo: 'mac' }), task('T-D', { status: 'Done', state: 'done' })] }] };
+  const s = await shown(
+    {
+      'GET /api/tasks': () => tasks,
+      'POST /api/tasks/act': (b) => (b.action === 'answer' && b.yes !== true ? [409, { ok: false, reason: 'needs_yes', message: 'confirm pushes 1 branch' }] : { ok: true, value: {} }),
+      'GET /api/tasks/question': () => ({ ok: true, status: 'Confirm push', question: { id: 'confirm-push', options: ['confirm', 'stop'], text: 'Push feat/x to origin?' } }),
+    },
+    { page: 'tasks' },
+  );
+  const buttonsOf = (id: string) => [...s.root.querySelectorAll(`tr[data-task="${id}"] td.actions button`)].map(text);
+  try {
+    assert.deepEqual(['CP-1384', 'T-W', 'T-S', 'T-O', 'T-D'].map(buttonsOf), [['Stop', 'Bring here…'], ['Answer…', 'Stop', 'Bring here…'], ['Resume', 'Bring here…'], [], []]);
+    const acts = () => s.asked.filter((a) => a.key === 'POST /api/tasks/act').map((a) => a.body);
+
+    buttonIn(s.root.querySelector('tr[data-task="CP-1384"]')!, 'Stop')!.click();
+    await until(() => acts().length === 1, 'stop sent');
+    assert.deepEqual(acts()[0], { server: 'oracle', taskId: 'CP-1384', action: 'stop' });
+
+    buttonIn(s.root.querySelector('tr[data-task="CP-1384"]')!, 'Bring here…')!.click();
+    assert.match(text(dialog()), /Bring CP-1384 to this laptop\? ?.*It stops on oracle if it runs/);
+    assert.equal(acts().length, 1, 'nothing before the yes');
+    buttonIn(dialog()!, 'Bring here')!.click();
+    await until(() => dialog() === null, 'the dialog to close');
+    assert.deepEqual(acts()[1], { server: 'oracle', taskId: 'CP-1384', action: 'bring' });
+    assert.match(text(document.querySelector('.alerts')), /CP-1384 is offered to this laptop/);
+
+    buttonIn(s.root.querySelector('tr[data-task="T-W"]')!, 'Answer…')!.click();
+    await until(() => dialog()?.querySelector('.qtext'), 'the question');
+    assert.equal(text(dialog()!.querySelector('.qtext')), 'Push feat/x to origin?');
+    dialog()!.querySelector('textarea')!.value = 'go';
+    buttonIn(dialog()!, 'confirm')!.click();
+    await until(() => buttonIn(dialog()!, 'confirm: it goes out'), 'the second yes');
+    assert.match(text(dialog()!.querySelector('.error')), /confirm pushes 1 branch/);
+    buttonIn(dialog()!, 'confirm: it goes out')!.click();
+    await until(() => dialog() === null, 'the dialog to close');
+    assert.deepEqual(acts().slice(2), [
+      { server: 'oracle', taskId: 'T-W', action: 'answer', option: 'confirm', feedback: 'go', yes: false },
+      { server: 'oracle', taskId: 'T-W', action: 'answer', option: 'confirm', feedback: 'go', yes: true },
+    ]);
+  } finally {
+    s.stop();
+    document.querySelectorAll('.backdrop').forEach((b) => b.remove());
+  }
+});

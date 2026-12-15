@@ -11,8 +11,9 @@ import type { PhoneTunnels } from './phone-links.js';
 import { checkSend, laptopNamed, pullSession, pushSession, serverLaptops, PULL_STEPS, PUSH_STEPS, type Failure, type SendCheckItem } from './laptop.js';
 import type { Remote } from './remote.js';
 import { chooseCheckout, forgetCheckout, listCheckouts } from './checkouts.js';
-import { serverTasks } from './claudestrator-tasks.js';
-import { addServer, claudestratorMachines, claudestratorTaskMachines, knownServers, readServers, removeServer, setReachableForPhone, type Server } from './servers.js';
+import * as os from 'node:os';
+import { actOnTask, machineOf, MAX_FEEDBACK, OPTION, serverTasks, taskQuestion, TASK_ID, type TaskAction } from './claudestrator-tasks.js';
+import { addServer, claudestratorMachines, claudestratorTaskMachines, knownServers, readServers, removeServer, setReachableForPhone, type Server, type TaskMachine } from './servers.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 import { MAX_TRASHED, restoreSessions, trashSessions } from './session-trash.js';
 import { takeSession, TAKE_STEPS } from './take.js';
@@ -47,6 +48,20 @@ function idsOf(body: unknown): SessionId[] | null {
   return ids.every((id): id is SessionId => id !== null) ? ids : null;
 }
 
+/** `{ action, option?, feedback?, yes? }`: an action on a task; null for one out of form. */
+function actionOf(body: unknown): TaskAction | null {
+  const kind = field(body, 'action');
+  if (kind === 'stop' || kind === 'resume') return { kind };
+  // Offered to this machine as Claudestrator here names itself, which takes in what is offered to it.
+  if (kind === 'bring') return { kind, to: os.hostname() };
+  if (kind !== 'answer') return null;
+  const option = field(body, 'option');
+  const feedback = field(body, 'feedback');
+  if (typeof option !== 'string' || !OPTION.test(option)) return null;
+  if (feedback !== undefined && feedback !== null && (typeof feedback !== 'string' || feedback.length > MAX_FEEDBACK)) return null;
+  return { kind, option, feedback: typeof feedback === 'string' && feedback.trim() !== '' ? feedback : null, yes: field(body, 'yes') === true };
+}
+
 /** A failure for the page: credentials by file, line and kind, never the value. */
 function jobFailure(f: Failure): { ok: false } & JobFailure {
   const findings = f.findings?.map((x) => ({ file: x.file, line: x.line ?? null, what: x.what }));
@@ -58,6 +73,15 @@ export function embedRoutes(ctx: EmbedContext): EmbedRoutes {
   /** Each server's list as last read, shown while it cannot be reached. */
   const lastListed = new Map<string, { list: NonNullable<ServerView['list']>; at: number }>();
   const tasksOf = serverTasks({ remoteOf: ctx.remoteOf, nowMs: ctx.nowMs });
+
+  /** A server of the list that is one of Claudestrator's machines, and a task id. */
+  async function taskAt(server: unknown, taskId: unknown): Promise<{ ok: true; server: string; machine: TaskMachine; taskId: string } | { ok: false; reply: EmbedReply }> {
+    const s = await serverNamed(server);
+    if (s === null || typeof taskId !== 'string' || !TASK_ID.test(taskId)) return { ok: false, reply: refuse(400, 'bad_request', 'name a server in the list and a task') };
+    const machine = machineOf({ server: s, machines: await claudestratorTaskMachines({ home: ctx.home }) });
+    if (machine === null) return { ok: false, reply: refuse(404, 'not_a_machine', `${s.name} is not one of Claudestrator's machines`) };
+    return { ok: true, server: s.name, machine, taskId };
+  }
 
   const servers = async (): Promise<Server[]> => {
     const all = await knownServers({ stateDir });
@@ -182,7 +206,26 @@ export function embedRoutes(ctx: EmbedContext): EmbedRoutes {
     /** Claudestrator's tasks on each server that is one of its machines, as `claudestrator tasks` says there. */
     'GET /api/tasks': async () => {
       const [all, machines] = await Promise.all([servers(), claudestratorTaskMachines({ home: ctx.home })]);
-      return { status: 200, body: { ok: true, servers: await tasksOf({ servers: all, machines }) } };
+      return { status: 200, body: { ok: true, servers: await tasksOf.list({ servers: all, machines }) } };
+    },
+
+    /** The question a task there waits on, with its options. */
+    'GET /api/tasks/question': async ({ query }) => {
+      const at = await taskAt(query.get('server'), query.get('task'));
+      if (!at.ok) return at.reply;
+      const r = await taskQuestion({ remote: ctx.remoteOf(at.machine.ssh), machine: at.machine, taskId: at.taskId });
+      return r.ok ? { status: 200, body: r } : refuse(502, r.code, r.message);
+    },
+
+    /** Stop, resume, answer a task there, or bring it here: Claudestrator in this editor takes it in. */
+    'POST /api/tasks/act': async ({ body }) => {
+      const at = await taskAt(field(body, 'server'), field(body, 'taskId'));
+      if (!at.ok) return at.reply;
+      const action = actionOf(body);
+      if (action === null) return refuse(400, 'bad_request', `the action is stop, resume, bring, or answer with an option (and feedback up to ${MAX_FEEDBACK} characters)`);
+      const r = await actOnTask({ remote: ctx.remoteOf(at.machine.ssh), machine: at.machine, taskId: at.taskId, action });
+      tasksOf.forget(at.server);
+      return r.ok ? { status: 200, body: { ok: true, value: r.value } } : refuse(r.code === 'needs_yes' ? 409 : 502, r.code, r.message);
     },
 
     'GET /api/checkouts': async () => ({ status: 200, body: { ok: true, checkouts: await listCheckouts({ stateDir }) } }),
