@@ -107,8 +107,15 @@ test('the address keeps no token: it is in the session store, and every call sen
 test('sessions: waiting for this laptop first; a server not reachable says why and when it was last seen; other laptops by where they are', async () => {
   const s = await shown({});
   try {
-    const groups = [...s.root.querySelectorAll('section.group h2')].map(text);
-    assert.deepEqual(groups.slice(0, 3), ['Waiting for this laptop', 'This laptop (mac)', 'Server oracle']);
+    const groups = [...s.root.querySelectorAll('section.group > h2, details.fold > summary > h2')].map(text);
+    assert.deepEqual(groups.slice(0, 3), ['Waiting for this laptop', 'This laptop (mac) · 2', 'Server oracle']);
+    const mine = s.root.querySelector<HTMLDetailsElement>('details[data-group="laptop"]')!;
+    assert.equal(mine.open, false, "this laptop's own list is folded at first");
+    mine.open = true;
+    mine.dispatchEvent(new Event('toggle'));
+    type(searchBox(s.root), 'api');
+    type(searchBox(s.root), '');
+    assert.equal(s.root.querySelector<HTMLDetailsElement>('details[data-group="laptop"]')!.open, true, 'opened, it stays open as the page is drawn again');
     assert.match(text(s.root.querySelector('[data-server="gone"] h2')), /unreachable: ssh: connect to host gone port 22: Connection refused · last seen 5 min ago/);
     assert.match(text(s.root.querySelector(`[data-laptop="${PAD.id}"] h2`)), /thinkpad · connected via oracle, droplet/);
     assert.match(text(s.root.querySelector('[data-laptop="c0000000-0000-4000-8000-000000000009"] h2')), /pixelbook · last seen 5 min ago/);
@@ -377,6 +384,8 @@ test('servers: link state, the phone switch (and who holds it), a hint from Clau
     assert.deepEqual(s.asked.find((a) => a.key === 'POST /api/servers/add')?.body, { name: 'box', ssh: 'claudestrator-box' });
     assert.match(text(s.root), /git@github\.com:a\/api\.git/);
     assert.match(text(s.root.querySelector('table.log')), /5 min ago\s*list\s*200/);
+    assert.equal(s.root.querySelector<HTMLDetailsElement>('details[data-group="log"]')!.open, false, 'what the servers asked is folded at first');
+    assert.match(text(s.root.querySelector('details[data-group="log"] summary')), /What the servers asked of this laptop · 1/);
     const name = s.root.querySelector<HTMLInputElement>('input[aria-label="This laptop\'s name"]')!;
     assert.equal(name.value, 'mac');
     name.value = 'work mac';
@@ -398,7 +407,7 @@ function many(n: number) {
   laptop[4] = { ...laptop[4]!, state: 'moved', movedTo: 'thinkpad' };
   return { id, laptop };
 }
-const laptopRows = (root: HTMLElement): string[] => [...root.querySelectorAll('section.group:has(> h2) tr[data-id]')].filter((tr) => tr.closest('section')?.querySelector('h2')?.textContent?.startsWith('This laptop')).map((tr) => tr.getAttribute('data-id') ?? '');
+const laptopRows = (root: HTMLElement): string[] => [...root.querySelectorAll('[data-group="laptop"] tr[data-id]')].map((tr) => tr.getAttribute('data-id') ?? '');
 const searchBox = (root: HTMLElement): HTMLInputElement => root.querySelector<HTMLInputElement>('input[data-keep="search"]')!;
 function type(input: HTMLInputElement, value: string): void {
   input.focus();
@@ -419,7 +428,8 @@ test('sessions: each row goes by its name; a search narrows every list by name, 
     assert.deepEqual(laptopRows(s.root), [1, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 31].map(id), 'every word, anywhere: the name or the id');
     type(searchBox(s.root), 'WEB number 1');
     assert.deepEqual(laptopRows(s.root), [1, 11, 13, 15, 17, 19, 21, 31].map(id));
-    assert.match(text([...s.root.querySelectorAll('section.group h2')].find((h) => text(h).startsWith('This laptop'))), /· 8 of 40/);
+    assert.match(text(s.root.querySelector('[data-group="laptop"] h2')), /· 8 of 40/);
+    assert.equal(s.root.querySelector<HTMLDetailsElement>('[data-group="laptop"]')!.open, true, 'a search opens it');
     type(searchBox(s.root), 'worktrees/rgs');
     assert.deepEqual(laptopRows(s.root), [id(3)]);
     assert.match(text(rowOf(id(3))), /Bets limit.*its folder is gone/);

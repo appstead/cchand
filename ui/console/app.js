@@ -40,7 +40,7 @@ export function startConsole({ root, call, page, openUrl, win = window, wait = 1
     suggested: [],
     tasks: [],
     /** What the user set on the list, kept across its redraws: the search, the filter, the sessions picked. */
-    ui: { query: '', filter: 'all', selected: new Set(), limit: FIRST_SHOWN },
+    ui: { query: '', filter: 'all', selected: new Set(), limit: FIRST_SHOWN, laptopOpen: false, logOpen: false },
     go: (hash) => {
       win.location.hash = hash;
     },

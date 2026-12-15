@@ -22,6 +22,17 @@ export function ago(iso, now = Date.now()) {
 
 export const short = (id) => id.slice(0, 8);
 
+/**
+ * A section folded under its heading: open as `isOpen()` says, and `onToggle(open)` told when the user opens or folds
+ * it, so a page drawn again keeps it as it was.
+ */
+export function fold({ heading, isOpen, onToggle, attrs = {} }, ...content) {
+  const node = el('details', { class: 'fold', ...attrs }, el('summary', {}, heading), ...content);
+  node.open = isOpen;
+  node.addEventListener('toggle', () => onToggle(node.open));
+  return node;
+}
+
 export function modal(...content) {
   const box = el('div', { class: 'modal', role: 'dialog' }, ...content);
   const back = el('div', { class: 'backdrop' }, box);
