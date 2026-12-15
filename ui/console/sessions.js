@@ -1,7 +1,7 @@
 // The Sessions page: what waits for this laptop, this laptop's own sessions, each server's, and each other laptop's,
 // every row with what can be done with it. A search narrows every list; this laptop's can be filtered by state, and its
 // sessions picked to delete.
-import { ago, el, short } from '../lib/dom.js';
+import { ago, el, fold, short } from '../lib/dom.js';
 import { deletable, deleteDialog, detailsDialog } from './manage.js';
 import { bringBackDialog, moveDialog, runHereAgain, sendDialog, sendOtherDialog, takeDialog } from './moves.js';
 
@@ -125,7 +125,10 @@ function thisLaptop(app, d) {
   const rows = shown.map((row) => line({ ...row, state: localState(row), actions: localActions(app, row), pick: pick(row), open: () => detailsDialog(app, row), warn: row.gone ? 'its folder is gone' : null }));
   const empty = d.laptop.length === 0 ? 'No Claude Code session on this laptop yet.' : 'No session of this laptop matches.';
   const more = found.length > shown.length ? el('button', { type: 'button', class: 'ghost small more', onclick: () => ((ui.limit = Infinity), app.render()) }, `Show all ${found.length}`) : null;
-  return el('section', { class: 'group' }, el('h2', {}, `This laptop (${d.me.name})`, found.length !== d.laptop.length ? el('span', { class: 'muted small' }, ` · ${found.length} of ${d.laptop.length}`) : null), bar, table(rows, empty, all), more);
+  const heading = el('h2', {}, `This laptop (${d.me.name})`, el('span', { class: 'muted small' }, found.length !== d.laptop.length ? ` · ${found.length} of ${d.laptop.length}` : ` · ${d.laptop.length}`));
+  // Folded at first: a long list of its own sessions would push the servers' out of sight. A search opens it.
+  const narrowed = ui.query.trim() !== '' || ui.filter !== 'all';
+  return fold({ heading, isOpen: ui.laptopOpen || narrowed, onToggle: (open) => void (narrowed ? undefined : (ui.laptopOpen = open)), attrs: { 'data-group': 'laptop' } }, bar, table(rows, empty, all), more);
 }
 
 function localActions(app, row) {

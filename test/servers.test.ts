@@ -5,7 +5,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { chooseCheckout, forgetCheckout, listCheckouts } from '../src/checkouts.js';
-import { addServer, claudestratorMachines, readServers, removeServer } from '../src/servers.js';
+import { addServer, claudestratorMachines, claudestratorTaskMachines, readServers, removeServer } from '../src/servers.js';
 import { remoteOf } from '../src/git-remote.js';
 import { clone, machines, tmp } from './helpers.js';
 
@@ -28,6 +28,20 @@ test("claudestratorMachines reads its simple forms by name and ssh; anything els
   assert.deepEqual(await claudestratorMachines({ home }), [{ name: 'oracle', ssh: 'claudestrator-oracle' }, { name: 'box', ssh: 'me@box' }]);
   fs.writeFileSync(file, '{{{ not yaml');
   assert.deepEqual(await claudestratorMachines({ home }), []);
+});
+
+test('claudestratorTaskMachines: only a machine with its workspace and command line, each a path absolute or under ~', async () => {
+  const home = tmp('home');
+  assert.deepEqual(await claudestratorTaskMachines({ home }), []);
+  fs.mkdirSync(path.join(home, '.claudestrator'));
+  fs.writeFileSync(
+    path.join(home, '.claudestrator', 'machines.yaml'),
+    'machines:\n  - { name: oracle, ssh: claudestrator-oracle, workspace: ~/workspace, cli: ~/.local/bin/claudestrator }\n  - name: box\n    ssh: me@box\n    workspace: /srv/w\n    cli: /usr/bin/claudestrator\n  - { name: half, ssh: half, workspace: ~/w }\n  - { name: rel, ssh: rel, workspace: w, cli: c }\n',
+  );
+  assert.deepEqual(await claudestratorTaskMachines({ home }), [
+    { name: 'oracle', ssh: 'claudestrator-oracle', workspace: '~/workspace', cli: '~/.local/bin/claudestrator' },
+    { name: 'box', ssh: 'me@box', workspace: '/srv/w', cli: '/usr/bin/claudestrator' },
+  ]);
 });
 
 test('checkouts: another one is chosen only if its origin is the same; forgotten, it is asked for again', async () => {

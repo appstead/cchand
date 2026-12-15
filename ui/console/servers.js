@@ -2,7 +2,7 @@
 // laptops connected to it, Claude's sign-in there, its Telegram bot and the Mini App's tunnel, the phone's switch; then
 // this laptop's name, its checkouts, its log.
 import { telegramCard, tunnelCard } from '../lib/bot.js';
-import { ago, el } from '../lib/dom.js';
+import { ago, el, fold } from '../lib/dom.js';
 
 const via = (server) => `/api/servers/${encodeURIComponent(server)}`;
 
@@ -198,8 +198,10 @@ export function serversPage(app, extra) {
   out.push(el('h2', {}, 'This laptop'), el('p', { class: 'muted small' }, 'The name the servers and the phone show it by.'), nameForm(app));
   out.push(el('h2', {}, 'Checkouts'), extra.checkouts.length === 0 ? el('p', { class: 'muted small' }, 'None chosen yet: a session taken here asks for its checkout the first time.') : el('table', { class: 'sessions' }, el('tbody', {}, extra.checkouts.map((c) => checkoutRow(app, c)))));
   out.push(
-    el('h2', {}, 'What the servers asked of this laptop'),
-    extra.log.length === 0 ? el('p', { class: 'muted small' }, 'Nothing yet.') : el('table', { class: 'sessions log' }, el('tbody', {}, extra.log.slice().reverse().map((e) => el('tr', {}, el('td', { class: 'muted small' }, ago(e.at)), el('td', { class: 'mono small' }, e.method), el('td', { class: 'small' }, `${e.status}${e.reason && e.reason !== 'ok' ? ` ${e.reason}` : ''}`))))),
+    fold(
+      { heading: el('h2', {}, 'What the servers asked of this laptop', el('span', { class: 'muted small' }, ` · ${extra.log.length}`)), isOpen: app.ui.logOpen, onToggle: (open) => void (app.ui.logOpen = open), attrs: { 'data-group': 'log' } },
+      extra.log.length === 0 ? el('p', { class: 'muted small' }, 'Nothing yet.') : el('table', { class: 'sessions log' }, el('tbody', {}, extra.log.slice().reverse().map((e) => el('tr', {}, el('td', { class: 'muted small' }, ago(e.at)), el('td', { class: 'mono small' }, e.method), el('td', { class: 'small' }, `${e.status}${e.reason && e.reason !== 'ok' ? ` ${e.reason}` : ''}`))))),
+    ),
   );
   return out;
 }

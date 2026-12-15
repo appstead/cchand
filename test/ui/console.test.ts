@@ -12,7 +12,7 @@ interface Console {
   startConsole(args: { root: HTMLElement; call: Call; page: string; openUrl: (url: string) => void; wait?: number; listEvery?: number; connectingEvery?: number }): { first: Promise<void>; stop: () => void };
 }
 interface Host {
-  takeToken(): { token: string; page: string; embedded: boolean };
+  takeToken(loc?: { search: string; pathname: string; hash: string }): { token: string; page: string; embedded: boolean };
   caller(token: string, fetchImpl: (path: string, init: RequestInit) => Promise<Response>): Call;
   themeOf(data: unknown): { scheme: string; vars: Record<string, string> } | null;
 }
@@ -94,6 +94,8 @@ test('the address keeps no token: it is in the session store, and every call sen
   assert.deepEqual([token, page, embedded], ['t0ken-abcdefghijklmnop', 'sessions', true]);
   assert.ok(!location.href.includes('t0ken'), location.href);
   assert.equal(sessionStorage.getItem('cchand-token'), token);
+  const pageOf = (search: string) => host.takeToken({ search, pathname: '/', hash: '' }).page;
+  assert.deepEqual(['?page=servers', '?page=tasks', '?page=other', ''].map(pageOf), ['servers', 'tasks', 'sessions', 'sessions'], 'the pages library.yaml lists');
   let sent: Headers | null = null;
   const call = host.caller(token, async (_path, init) => ((sent = new Headers(init.headers)), new Response('{"ok":true}')));
   await call('GET', '/api/me');
@@ -105,8 +107,15 @@ test('the address keeps no token: it is in the session store, and every call sen
 test('sessions: waiting for this laptop first; a server not reachable says why and when it was last seen; other laptops by where they are', async () => {
   const s = await shown({});
   try {
-    const groups = [...s.root.querySelectorAll('section.group h2')].map(text);
-    assert.deepEqual(groups.slice(0, 3), ['Waiting for this laptop', 'This laptop (mac)', 'Server oracle']);
+    const groups = [...s.root.querySelectorAll('section.group > h2, details.fold > summary > h2')].map(text);
+    assert.deepEqual(groups.slice(0, 3), ['Waiting for this laptop', 'This laptop (mac) · 2', 'Server oracle']);
+    const mine = s.root.querySelector<HTMLDetailsElement>('details[data-group="laptop"]')!;
+    assert.equal(mine.open, false, "this laptop's own list is folded at first");
+    mine.open = true;
+    mine.dispatchEvent(new Event('toggle'));
+    type(searchBox(s.root), 'api');
+    type(searchBox(s.root), '');
+    assert.equal(s.root.querySelector<HTMLDetailsElement>('details[data-group="laptop"]')!.open, true, 'opened, it stays open as the page is drawn again');
     assert.match(text(s.root.querySelector('[data-server="gone"] h2')), /unreachable: ssh: connect to host gone port 22: Connection refused · last seen 5 min ago/);
     assert.match(text(s.root.querySelector(`[data-laptop="${PAD.id}"] h2`)), /thinkpad · connected via oracle, droplet/);
     assert.match(text(s.root.querySelector('[data-laptop="c0000000-0000-4000-8000-000000000009"] h2')), /pixelbook · last seen 5 min ago/);
@@ -375,6 +384,8 @@ test('servers: link state, the phone switch (and who holds it), a hint from Clau
     assert.deepEqual(s.asked.find((a) => a.key === 'POST /api/servers/add')?.body, { name: 'box', ssh: 'claudestrator-box' });
     assert.match(text(s.root), /git@github\.com:a\/api\.git/);
     assert.match(text(s.root.querySelector('table.log')), /5 min ago\s*list\s*200/);
+    assert.equal(s.root.querySelector<HTMLDetailsElement>('details[data-group="log"]')!.open, false, 'what the servers asked is folded at first');
+    assert.match(text(s.root.querySelector('details[data-group="log"] summary')), /What the servers asked of this laptop · 1/);
     const name = s.root.querySelector<HTMLInputElement>('input[aria-label="This laptop\'s name"]')!;
     assert.equal(name.value, 'mac');
     name.value = 'work mac';
@@ -396,7 +407,7 @@ function many(n: number) {
   laptop[4] = { ...laptop[4]!, state: 'moved', movedTo: 'thinkpad' };
   return { id, laptop };
 }
-const laptopRows = (root: HTMLElement): string[] => [...root.querySelectorAll('section.group:has(> h2) tr[data-id]')].filter((tr) => tr.closest('section')?.querySelector('h2')?.textContent?.startsWith('This laptop')).map((tr) => tr.getAttribute('data-id') ?? '');
+const laptopRows = (root: HTMLElement): string[] => [...root.querySelectorAll('[data-group="laptop"] tr[data-id]')].map((tr) => tr.getAttribute('data-id') ?? '');
 const searchBox = (root: HTMLElement): HTMLInputElement => root.querySelector<HTMLInputElement>('input[data-keep="search"]')!;
 function type(input: HTMLInputElement, value: string): void {
   input.focus();
@@ -417,7 +428,8 @@ test('sessions: each row goes by its name; a search narrows every list by name, 
     assert.deepEqual(laptopRows(s.root), [1, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 31].map(id), 'every word, anywhere: the name or the id');
     type(searchBox(s.root), 'WEB number 1');
     assert.deepEqual(laptopRows(s.root), [1, 11, 13, 15, 17, 19, 21, 31].map(id));
-    assert.match(text([...s.root.querySelectorAll('section.group h2')].find((h) => text(h).startsWith('This laptop'))), /· 8 of 40/);
+    assert.match(text(s.root.querySelector('[data-group="laptop"] h2')), /· 8 of 40/);
+    assert.equal(s.root.querySelector<HTMLDetailsElement>('[data-group="laptop"]')!.open, true, 'a search opens it');
     type(searchBox(s.root), 'worktrees/rgs');
     assert.deepEqual(laptopRows(s.root), [id(3)]);
     assert.match(text(rowOf(id(3))), /Bets limit.*its folder is gone/);
@@ -540,5 +552,91 @@ test('sessions: / goes to the search, but not while another field is typed in', 
     assert.equal(document.activeElement, other);
   } finally {
     s.stop();
+  }
+});
+
+test("tasks: Claudestrator's tasks of each server, a returned one says for whom; the search and the filter narrow them; a server that is no machine, or not reachable, says so", async () => {
+  const task = (id: string, over: object = {}) => ({ id, title: `Task ${id}`, status: 'Plan approval', state: 'waiting', scenario: 'deliver', updatedAt: AT, offeredTo: null, ...over });
+  const tasks = {
+    ok: true,
+    servers: [
+      { server: 'oracle', machine: 'oracle', tasks: [task('CP-1487', { title: 'Bet amount buttons' }), task('T-2', { status: 'Stopped', state: 'stopped', offeredTo: 'mac' }), task('T-3', { status: 'Done', state: 'done' })] },
+      { server: 'gone', machine: 'droplet', tasks: [task('T-9')], error: 'ssh: Connection refused', at: AT },
+      { server: 'box', machine: null, tasks: null },
+    ],
+  };
+  const s = await shown({ 'GET /api/tasks': () => tasks }, { page: 'tasks' });
+  try {
+    assert.equal(text(s.root.querySelector('h1')), 'Tasks');
+    assert.deepEqual([...s.root.querySelectorAll('[data-server="oracle"] tr[data-task]')].map((r) => r.getAttribute('data-task')), ['CP-1487', 'T-2', 'T-3']);
+    assert.match(text(s.root.querySelector('tr[data-task="CP-1487"]')), /Bet amount buttons ?CP-1487 · deliver ?Plan approval ?5 min ago/);
+    assert.match(text(s.root.querySelector('tr[data-task="T-2"]')), /returned: waits for mac to take it/);
+    assert.match(text(s.root.querySelector('[data-server="gone"] h2')), /Server gone · Claudestrator's droplet · ssh: Connection refused · last read 5 min ago/);
+    assert.ok(s.root.querySelector('[data-server="gone"] tr[data-task="T-9"]'), 'the last list read stays');
+    assert.match(text(s.root.querySelector('[data-server="box"]')), /Not one of Claudestrator’s machines: add it to ~\/.claudestrator\/machines.yaml/);
+    assert.equal(s.asked.filter((a) => a.key === 'GET /api/sessions').length, 0, 'the sessions are not read for it');
+
+    const search = s.root.querySelector<HTMLInputElement>('[data-keep="search"]')!;
+    search.value = 'bet';
+    search.dispatchEvent(new Event('input'));
+    assert.deepEqual([...s.root.querySelectorAll('tr[data-task]')].map((r) => r.getAttribute('data-task')), ['CP-1487']);
+    assert.match(text(s.root.querySelector('[data-server="oracle"] h2')), /1 of 3/);
+    search.value = '';
+    search.dispatchEvent(new Event('input'));
+    const filter = s.root.querySelector<HTMLSelectElement>('[data-keep="filter"]')!;
+    assert.deepEqual([...filter.options].map((o) => o.textContent), ['All (4)', 'Not done (3)', 'Done (1)']);
+    filter.value = 'done';
+    filter.dispatchEvent(new Event('change'));
+    assert.deepEqual([...s.root.querySelectorAll('tr[data-task]')].map((r) => r.getAttribute('data-task')), ['T-3']);
+    assert.match(text(s.root.querySelector('[data-server="gone"]')), /No task there matches/);
+  } finally {
+    s.stop();
+  }
+});
+
+test('tasks: each task has what can be done to it there; Bring here asks first; an answer that goes out asks again, then is sent with yes', async () => {
+  const task = (id: string, over: object = {}) => ({ id, title: `Task ${id}`, status: 'Running', state: 'running', scenario: 'deliver', updatedAt: AT, offeredTo: null, ...over });
+  const tasks = { ok: true, servers: [{ server: 'oracle', machine: 'oracle', tasks: [task('CP-1384'), task('T-W', { status: 'Confirm push', state: 'waiting' }), task('T-S', { status: 'Stopped', state: 'stopped' }), task('T-O', { status: 'Stopped', state: 'stopped', offeredTo: 'mac' }), task('T-D', { status: 'Done', state: 'done' })] }] };
+  const s = await shown(
+    {
+      'GET /api/tasks': () => tasks,
+      'POST /api/tasks/act': (b) => (b.action === 'answer' && b.yes !== true ? [409, { ok: false, reason: 'needs_yes', message: 'confirm pushes 1 branch' }] : { ok: true, value: {} }),
+      'GET /api/tasks/question': () => ({ ok: true, status: 'Confirm push', question: { id: 'confirm-push', options: ['confirm', 'stop'], text: 'Push feat/x to origin?' } }),
+    },
+    { page: 'tasks' },
+  );
+  const buttonsOf = (id: string) => [...s.root.querySelectorAll(`tr[data-task="${id}"] td.actions button`)].map(text);
+  try {
+    assert.deepEqual(['CP-1384', 'T-W', 'T-S', 'T-O', 'T-D'].map(buttonsOf), [['Stop', 'Bring here…'], ['Answer…', 'Stop', 'Bring here…'], ['Resume', 'Bring here…'], [], []]);
+    const acts = () => s.asked.filter((a) => a.key === 'POST /api/tasks/act').map((a) => a.body);
+
+    buttonIn(s.root.querySelector('tr[data-task="CP-1384"]')!, 'Stop')!.click();
+    await until(() => acts().length === 1, 'stop sent');
+    assert.deepEqual(acts()[0], { server: 'oracle', taskId: 'CP-1384', action: 'stop' });
+
+    buttonIn(s.root.querySelector('tr[data-task="CP-1384"]')!, 'Bring here…')!.click();
+    assert.match(text(dialog()), /Bring CP-1384 to this laptop\? ?.*It stops on oracle if it runs/);
+    assert.equal(acts().length, 1, 'nothing before the yes');
+    buttonIn(dialog()!, 'Bring here')!.click();
+    await until(() => dialog() === null, 'the dialog to close');
+    assert.deepEqual(acts()[1], { server: 'oracle', taskId: 'CP-1384', action: 'bring' });
+    assert.match(text(document.querySelector('.alerts')), /CP-1384 is offered to this laptop/);
+
+    buttonIn(s.root.querySelector('tr[data-task="T-W"]')!, 'Answer…')!.click();
+    await until(() => dialog()?.querySelector('.qtext'), 'the question');
+    assert.equal(text(dialog()!.querySelector('.qtext')), 'Push feat/x to origin?');
+    dialog()!.querySelector('textarea')!.value = 'go';
+    buttonIn(dialog()!, 'confirm')!.click();
+    await until(() => buttonIn(dialog()!, 'confirm: it goes out'), 'the second yes');
+    assert.match(text(dialog()!.querySelector('.error')), /confirm pushes 1 branch/);
+    buttonIn(dialog()!, 'confirm: it goes out')!.click();
+    await until(() => dialog() === null, 'the dialog to close');
+    assert.deepEqual(acts().slice(2), [
+      { server: 'oracle', taskId: 'T-W', action: 'answer', option: 'confirm', feedback: 'go', yes: false },
+      { server: 'oracle', taskId: 'T-W', action: 'answer', option: 'confirm', feedback: 'go', yes: true },
+    ]);
+  } finally {
+    s.stop();
+    document.querySelectorAll('.backdrop').forEach((b) => b.remove());
   }
 });

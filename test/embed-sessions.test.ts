@@ -3,6 +3,7 @@
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { embedRoutes, proxyToServers, type EmbedContext } from '../src/embed-api.js';
 import { localRows, mergeServers, parseServerList, type RemoteRow, type ServerView } from '../src/embed-sessions.js';
@@ -366,4 +367,54 @@ test("another laptop's session: Send and Bring back go to the server through its
   assert.equal((await proxy({ method: 'POST', path: '/api/servers/oracle/send', query: new URLSearchParams(), body }))?.status, 202);
   assert.equal((await proxy({ method: 'POST', path: '/api/servers/oracle/bring-back', query: new URLSearchParams(), body: { id } }))?.status, 202);
   assert.deepEqual(link.asked, [{ route: 'send', body }, { route: 'bring-back', body: { id } }]);
+});
+
+test("the Tasks page's calls: each server's tasks, a task's question, and an action on it, by Claudestrator's command there; what is out of form never goes", async () => {
+  const home = tmp('home');
+  const stateDir = path.join(tmp('state'), '.cchand');
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.writeFileSync(serversFile(stateDir), JSON.stringify([{ name: 'oracle', ssh: 'claudestrator-oracle' }, { name: 'box', ssh: 'me@box' }]));
+  fs.mkdirSync(path.join(home, '.claudestrator'));
+  fs.writeFileSync(path.join(home, '.claudestrator', 'machines.yaml'), 'machines:\n  - { name: oracle, ssh: claudestrator-oracle, workspace: ~/workspace, cli: ~/.local/bin/claudestrator }\n');
+  const ran: string[][] = [];
+  let answer = { code: 0, stdout: '', stderr: '' };
+  const remoteOf = (host: string) => ({
+    host,
+    run: async (command: string, args: readonly string[]) => {
+      ran.push([host, command, ...args]);
+      if (args[0] === 'tasks') return { code: 0, stdout: JSON.stringify([{ taskId: 'CP-1384', title: 'Inactivity timeout', status: 'Plan approval', state: 'waiting', updatedAt: AT }]), stderr: '' };
+      if (args[0] === 'status') return { code: 0, stdout: JSON.stringify({ taskId: 'CP-1384', status: 'Plan approval', checkpoint: { id: 'approve-plan', options: ['change', 'stop'], text: '## Plan' } }), stderr: '' };
+      return answer;
+    },
+    upload: async () => assert.fail('nothing is copied'),
+    download: async () => assert.fail('nothing is copied'),
+  });
+  const routes = embedRoutes(context({ laptop: MAC, claudeDir: path.join(home, '.claude'), stateDir, home, links: linksOf({}), remoteOf }));
+
+  const listed = (await ask(routes, 'GET /api/tasks')).body as { servers: { server: string; machine: string | null; tasks: { id: string }[] | null }[] };
+  assert.deepEqual(listed.servers.map((s) => [s.server, s.machine, s.tasks?.map((t) => t.id) ?? null]), [['oracle', 'oracle', ['CP-1384']], ['box', null, null]]);
+
+  const asked = await ask(routes, 'GET /api/tasks/question', null, 'server=oracle&task=CP-1384');
+  assert.deepEqual(asked.body, { ok: true, status: 'Plan approval', question: { id: 'approve-plan', options: ['change', 'stop'], text: '## Plan' } });
+
+  answer = { code: 0, stdout: '{"offer":{"to":"x"}}', stderr: '' };
+  assert.equal((await ask(routes, 'POST /api/tasks/act', { server: 'oracle', taskId: 'CP-1384', action: 'bring' })).status, 200);
+  assert.deepEqual(ran.at(-1), ['claudestrator-oracle', '.local/bin/claudestrator', 'handoff', 'offer', 'CP-1384', '--to', os.hostname(), '--json', '--workspace', 'workspace'], 'offered to this laptop as Claudestrator here names it');
+  await ask(routes, 'POST /api/tasks/act', { server: 'oracle', taskId: 'CP-1384', action: 'answer', option: 'change', feedback: 'Plan it on the laptop' });
+  assert.deepEqual(ran.at(-1)?.slice(2, 7), ['answer', 'CP-1384', 'change', '--feedback', 'Plan it on the laptop']);
+  answer = { code: 1, stdout: '', stderr: '{"error":{"code":"needs_yes","message":"push sends this out"}}' };
+  assert.deepEqual(await ask(routes, 'POST /api/tasks/act', { server: 'oracle', taskId: 'CP-1384', action: 'answer', option: 'push' }), { status: 409, body: { ok: false, reason: 'needs_yes', message: 'push sends this out' } });
+
+  const before = ran.length;
+  const bad: [unknown, number][] = [
+    [{ server: 'oracle', taskId: 'CP-1384', action: 'rm' }, 400],
+    [{ server: 'oracle', taskId: 'CP-1384', action: 'answer', option: '--yes' }, 400],
+    [{ server: 'oracle', taskId: 'CP-1384', action: 'answer', option: 'change', feedback: 'x'.repeat(4001) }, 400],
+    [{ server: 'oracle', taskId: '--help', action: 'stop' }, 400],
+    [{ server: 'nowhere', taskId: 'CP-1384', action: 'stop' }, 400],
+    [{ server: 'box', taskId: 'CP-1384', action: 'stop' }, 404],
+  ];
+  for (const [body, status] of bad) assert.equal((await ask(routes, 'POST /api/tasks/act', body)).status, status, JSON.stringify(body).slice(0, 80));
+  assert.equal((await ask(routes, 'GET /api/tasks/question', null, 'server=oracle&task=-x')).status, 400);
+  assert.equal(ran.length, before, 'none of them reached the server');
 });
