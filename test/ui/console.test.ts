@@ -1,5 +1,6 @@
 // The plugin's page in a DOM of its own (happy-dom), against a fake of this laptop's cchand: what each page shows,
 // and what it asks of cchand when the user acts.
+import { readFile } from 'node:fs/promises';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
@@ -102,6 +103,15 @@ test('the address keeps no token: it is in the session store, and every call sen
   assert.equal((sent as Headers | null)?.get('x-cchand-token'), token);
   assert.equal(host.themeOf({ type: 'claudestrator:theme', kind: 'light', tokens: { 'bg-app': '#fff', 'text-primary': 'url(x)' } })?.vars['--bg'], '#fff');
   assert.equal(host.themeOf({ type: 'claudestrator:theme', kind: 'light', tokens: { 'text-primary': 'url(https://x)' } })?.vars['--text'], undefined, 'nothing that loads');
+});
+
+test("a button's text goes with its ground: both come from the dashboard's theme, and no rule has a colour of its own", async () => {
+  const vars = host.themeOf({ type: 'claudestrator:theme', kind: 'dark', tokens: { 'accent-default': '#f1f1f3', 'text-on-accent': '#1a1a1c', 'text-link': '#8fa8ff' } })?.vars;
+  assert.deepEqual(vars, { '--accent': '#8fa8ff', '--button': '#f1f1f3', '--on-button': '#1a1a1c' });
+  const css = await readFile(new URL('style.css', UI), 'utf8');
+  const rules = css.slice(css.indexOf('}') + 1);
+  assert.deepEqual(rules.match(/#[0-9a-f]{3,8}\b/gi) ?? [], [], 'a fixed colour is unreadable in one theme or another');
+  assert.match(rules, /\nbutton \{[^}]*background: var\(--button\); color: var\(--on-button\)/);
 });
 
 test('sessions: waiting for this laptop first; a server not reachable says why and when it was last seen; other laptops by where they are', async () => {
