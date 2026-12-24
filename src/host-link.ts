@@ -58,6 +58,7 @@ export const LINK_ROUTES: ReadonlySet<string> = new Set([
   'GET /api/jobs',
   'GET /api/moved',
   'POST /api/reply',
+  'POST /api/choose',
   'POST /api/stop',
   'POST /api/send',
   'POST /api/bring-back',
@@ -120,6 +121,7 @@ export class HostLink {
   #stop: () => void = () => undefined;
   readonly #stopped: Promise<void>;
   #running: Promise<void> | null = null;
+  #wake: () => void = () => undefined;
 
   constructor({ host, stateDir, ssh = realSsh, log, nowMs = Date.now, sleep = realSleep }: HostLinkArgs) {
     this.host = host;
@@ -137,6 +139,11 @@ export class HostLink {
 
   start(): void {
     this.#running ??= this.#run().catch((e: unknown) => this.#log(`cchand: the link to ${this.host} failed: ${e instanceof Error ? e.message : String(e)}`));
+  }
+
+  /** Tries again now, rather than at `retryAt`; one that is up or being tried stays as it is. */
+  retry(): void {
+    this.#wake();
   }
 
   async stop(): Promise<void> {
@@ -171,7 +178,8 @@ export class HostLink {
       pause = this.#nowMs() - started >= HELD_MS ? FIRST_PAUSE_MS : Math.min(Math.max(pause * 2, FIRST_PAUSE_MS), MAX_PAUSE_MS);
       const retryAt = new Date(this.#nowMs() + pause).toISOString();
       this.#set({ ...failure, retryAt });
-      await this.#sleep(pause, this.#stopped);
+      const woken = new Promise<void>((resolve) => (this.#wake = resolve));
+      await this.#sleep(pause, Promise.race([this.#stopped, woken]));
     }
     await fs.promises.rm(linkSocket({ stateDir: this.#stateDir, host: this.host }), { force: true });
   }
@@ -269,6 +277,7 @@ function request({ socket, token, method, path: p, body }: { socket: string; tok
 /** What the page's calls need of a link to a server. */
 export interface ServerLink {
   state(): LinkState;
+  retry(): void;
   call(req: { method: string; route: string; query: URLSearchParams; body: unknown }): Promise<LinkReply>;
 }
 

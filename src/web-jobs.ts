@@ -19,8 +19,9 @@ export interface JobFailure {
 
 export interface Job {
   id: string;
-  kind: 'send' | 'bring-back' | 'take';
-  session: SessionId;
+  kind: 'send' | 'bring-back' | 'take' | 'install';
+  /** The session it moves; null for an install, which is of a server. */
+  session: SessionId | null;
   /** UTC, ISO 8601. */
   startedAt: string;
   state: 'running' | 'done' | 'failed';
@@ -59,7 +60,7 @@ export class Jobs {
   }
 
   /** Starts `work` and returns its job at once; `done` resolves when the work has ended, for tests. */
-  start({ kind, session, steps, work }: { kind: Job['kind']; session: SessionId; steps: readonly { key: string; label: string }[]; work: JobWork }): { job: Job; done: Promise<void> } {
+  start({ kind, session, steps, work }: { kind: Job['kind']; session: SessionId | null; steps: readonly { key: string; label: string }[]; work: JobWork }): { job: Job; done: Promise<void> } {
     const job: Job = { id: randomBytes(8).toString('hex'), kind, session, startedAt: new Date(this.#nowMs()).toISOString(), state: 'running', steps: steps.map((s) => ({ ...s, state: 'waiting' })) };
     this.#jobs.set(job.id, job);
     for (const old of [...this.#jobs.keys()].slice(0, Math.max(0, this.#jobs.size - KEEP))) if (this.#jobs.get(old)?.state !== 'running') this.#jobs.delete(old);
@@ -86,7 +87,7 @@ export class Jobs {
         }
       })
       .catch((e: unknown) => {
-        this.#log(`cchand serve: ${kind} of ${session} (job ${job.id}) failed: ${e instanceof Error ? e.message : String(e)}`);
+        this.#log(`cchand serve: ${kind}${session === null ? '' : ` of ${session}`} (job ${job.id}) failed: ${e instanceof Error ? e.message : String(e)}`);
         fail({ reason: 'internal', message: 'the server failed; its log says why' });
       });
     return { job, done };

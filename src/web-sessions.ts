@@ -7,6 +7,7 @@ import type { Runner } from './exec.js';
 import type { Laptop } from './laptop-id.js';
 import { parkedIds, readParked } from './parked-records.js';
 import { serverPaths, WORK } from './server-paths.js';
+import { scanText } from './secrets.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 import { isActive, listSessions } from './sessions.js';
 import { tmuxName } from './tmux.js';
@@ -27,6 +28,8 @@ export interface ServerSession {
   /** The repository's name under `~/.cchand/repos`; null when the worktree does not say. */
   repo: string | null;
   cwd: string | null;
+  /** The name it goes by, unless that looks like it holds a credential. */
+  title?: string;
   mtimeMs: number;
   state: ServerState;
   /** Written within ACTIVE_WITHIN_MS: a bring-back is refused until it settles, whatever the state. */
@@ -48,6 +51,7 @@ export interface SessionRow {
   from?: Laptop | null;
   state: RowState;
   project: string | null;
+  title?: string;
   cwd: string | null;
   /** UTC, ISO 8601: when the transcript was last written. */
   updatedAt: string;
@@ -130,12 +134,14 @@ export async function serverSessions({ home, runner, nowMs }: { home: string; ru
     const writing = t !== undefined && isActive({ session: t, nowMs });
     const state = serverState({ alive: alive.has(tmuxName(id)), active: writing, event, mtimeMs });
     const parked = await readParked({ home, id });
-    const row: ServerSession = { id, repo: await repoOfWorktree(paths.workOf(id)), cwd: t?.cwd ?? null, mtimeMs, state: parked === null ? state : 'parked', writing };
+    const row: ServerSession = { id, repo: await repoOfWorktree(paths.workOf(id)), cwd: t?.cwd ?? null, ...shownTitle(t?.title ?? null), mtimeMs, state: parked === null ? state : 'parked', writing };
     if (parked !== null) out.push({ ...row, for: parked.for });
     else out.push(state === 'waiting' && event?.message !== undefined ? { ...row, question: event.message } : row);
   }
   return [...out, ...arrived];
 }
+
+const shownTitle = (title: string | null): { title?: string } => (title === null || scanText({ file: 'title', text: title }).length > 0 ? {} : { title: title.slice(0, 200) });
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 
@@ -165,7 +171,7 @@ export function mergeSessions({ laptops, server, origins }: { laptops: readonly 
     const from = originOf({ id: s.id, origins, laptops });
     const fromLaptop = from === null ? undefined : laptops.find((l) => l.laptop.id === from.id)?.sessions.find((l) => l.id === s.id);
     const cwd = fromLaptop?.cwd ?? s.cwd;
-    const row: SessionRow = { id: s.id, where: 'server', from, state: s.state, writing: s.writing, project: s.repo ?? (cwd === null ? null : path.basename(cwd)), cwd, updatedAt: iso(s.mtimeMs), ...(s.for !== undefined && { for: s.for }) };
+    const row: SessionRow = { id: s.id, where: 'server', from, state: s.state, writing: s.writing, project: s.repo ?? (cwd === null ? null : path.basename(cwd)), ...(s.title !== undefined && { title: s.title }), cwd, updatedAt: iso(s.mtimeMs), ...(s.for !== undefined && { for: s.for }) };
     return s.question === undefined ? row : { ...row, question: s.question };
   });
   for (const { laptop, sessions } of laptops) {

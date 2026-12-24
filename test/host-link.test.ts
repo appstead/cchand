@@ -132,6 +132,22 @@ test('HostLink: ssh unreachable, no cchand there, another API, and serve failing
   }
 });
 
+test('HostLink: retry tries again at once instead of waiting out the pause', async () => {
+  const ssh = fakeSsh([() => ran(255, '', 'ssh: timed out\n')]);
+  const link = new HostLink({ host: 'droplet', stateDir: path.join(serverHome(), '.cchand'), ssh, log: () => undefined, sleep: (_ms, wake) => wake });
+  link.start();
+  try {
+    await until(link, 'unreachable');
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(ssh.ensured, 1, 'it waits');
+    link.retry();
+    for (let i = 0; i < 100 && ssh.ensured < 2; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(ssh.ensured, 2);
+  } finally {
+    await link.stop();
+  }
+});
+
 test('HostLink: a forward that drops is opened again', async () => {
   const { owner } = await ownerServer();
   const ssh = fakeSsh([() => ran(0, JSON.stringify(owner))]);

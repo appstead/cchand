@@ -59,6 +59,7 @@ export interface RemoteRow {
   where: 'laptop' | 'server';
   state: string;
   project: string | null;
+  title?: string;
   cwd: string | null;
   updatedAt: string;
   laptop?: Laptop;
@@ -88,6 +89,8 @@ export function parseRemoteRow(v: unknown): RemoteRow | null {
   const updatedAt = text(v['updatedAt'], 40);
   if (id === null || (where !== 'laptop' && where !== 'server') || state === null || updatedAt === null || !Number.isFinite(Date.parse(updatedAt))) return null;
   const row: RemoteRow = { id, where, state, project: text(v['project'], 255), cwd: text(v['cwd'], 4096), updatedAt };
+  const title = text(v['title'], 200);
+  if (title !== null) row.title = title;
   const laptop = laptopOf(v['laptop']);
   if (laptop !== null) row.laptop = laptop;
   if (v['from'] === null) row.from = null;

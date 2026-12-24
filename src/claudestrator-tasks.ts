@@ -15,6 +15,18 @@ export interface TaskRow {
   updatedAt: string | null;
   /** The machine it waits to be taken by, when it was returned. */
   offeredTo: string | null;
+  /** The Jira or Linear issue it is of, and the repositories it works in; from a Claudestrator that says them. */
+  issue: string | null;
+  repos: string[];
+  /** Its way, done and to come. */
+  steps: TaskStep[];
+}
+
+export interface TaskStep {
+  kind: string;
+  status: string;
+  agent: string;
+  repo: string;
 }
 
 export interface ServerTasks {
@@ -28,12 +40,22 @@ export interface ServerTasks {
 }
 
 const MAX_TASKS = 1000;
+const MAX_STEPS = 200;
 const MAX_TEXT = 500;
 const READ_MS = 30_000;
 /** A list read this recently is shown as it is: the page asks every few seconds, a list over ssh takes one. */
 const FRESH_MS = 15_000;
 
 const text = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v.slice(0, MAX_TEXT) : null);
+
+const list = (v: unknown): unknown[] => (Array.isArray(v) ? v.slice(0, MAX_STEPS) : []);
+
+function stepOf(v: unknown): TaskStep[] {
+  if (typeof v !== 'object' || v === null) return [];
+  const s: Record<string, unknown> = { ...v };
+  const [kind, status] = [text(s['kind']), text(s['status'])];
+  return kind === null || status === null ? [] : [{ kind, status, agent: text(s['agent']) ?? '', repo: text(s['repo']) ?? '' }];
+}
 
 /** What `claudestrator tasks --json` says: an array of task lines; one out of form is left out. Null when not a list. */
 export function parseTaskList(parsed: unknown): TaskRow[] | null {
@@ -43,7 +65,7 @@ export function parseTaskList(parsed: unknown): TaskRow[] | null {
     const r: Record<string, unknown> = { ...v };
     const id = text(r['taskId']);
     if (id === null) return [];
-    return [{ id, title: text(r['title']) ?? id, status: text(r['status']) ?? '', state: text(r['state']) ?? '', scenario: text(r['scenario']), updatedAt: text(r['updatedAt']), offeredTo: text(r['offeredTo']) }];
+    return [{ id, title: text(r['title']) ?? id, status: text(r['status']) ?? '', state: text(r['state']) ?? '', scenario: text(r['scenario']), updatedAt: text(r['updatedAt']), offeredTo: text(r['offeredTo']), issue: text(r['issue']), repos: list(r['repos']).flatMap((v) => text(v) ?? []), steps: list(r['steps']).flatMap(stepOf) }];
   });
 }
 

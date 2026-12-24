@@ -6,18 +6,24 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import * as path from 'node:path';
+import type { News } from './embed-news.js';
 import { CSP, UI_DIR } from './web.js';
 
 export const TOKEN_HEADER = 'x-cchand-token';
+/** Claudestrator's own question, with the same token under the name it gives every plugin. */
+const NEWS_PATH = '/claudestrator/news';
+const NEWS_HEADER = 'x-claudestrator-token';
 const MAX_BODY = 1024 * 1024;
 
 /** The embedded page's files: a fixed list, so no part of a URL ever becomes a path. */
 const STATIC: Readonly<Record<string, { file: string; type: string }>> = {
   '/': { file: 'embed.html', type: 'text/html; charset=utf-8' },
   '/embed.js': { file: 'embed.js', type: 'text/javascript; charset=utf-8' },
-  '/style.css': { file: 'style.css', type: 'text/css; charset=utf-8' },
+  '/console.css': { file: 'console.css', type: 'text/css; charset=utf-8' },
+  '/onest-latin.woff2': { file: 'fonts/onest-latin.woff2', type: 'font/woff2' },
+  '/onest-cyrillic.woff2': { file: 'fonts/onest-cyrillic.woff2', type: 'font/woff2' },
   ...Object.fromEntries(
-    ['lib/dom.js', 'lib/bot.js', 'console/app.js', 'console/host.js', 'console/manage.js', 'console/moves.js', 'console/session.js', 'console/sessions.js', 'console/servers.js', 'console/tasks.js'].map((f) => [`/${f}`, { file: f, type: 'text/javascript; charset=utf-8' }]),
+    ['lib/dom.js', 'lib/bot.js', ...['app', 'header', 'host', 'icons', 'manage', 'moves', 'parts', 'servers', 'session', 'sessions', 'setup', 'tasks'].map((f) => `console/${f}.js`)].map((f) => [`/${f}`, { file: f, type: 'text/javascript; charset=utf-8' }]),
   ),
 };
 
@@ -26,7 +32,7 @@ const STATIC: Readonly<Record<string, { file: string; type: string }>> = {
  * each with another origin: no frame-ancestors names them all, and the token, not the framer, guards the API.
  */
 const HEADERS: Readonly<Record<string, string>> = {
-  'content-security-policy': CSP,
+  'content-security-policy': `${CSP}; font-src 'self'`,
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
   'cross-origin-resource-policy': 'same-origin',
@@ -72,10 +78,10 @@ async function readBody(req: http.IncomingMessage): Promise<unknown> {
   }
 }
 
-export async function serveEmbed({ routes, fallback = async () => null, uiDir = UI_DIR, log }: { routes: EmbedRoutes; fallback?: EmbedFallback; uiDir?: string; log: (line: string) => void }): Promise<EmbedServer> {
+export async function serveEmbed({ routes, fallback = async () => null, news = async () => null, uiDir = UI_DIR, log }: { routes: EmbedRoutes; fallback?: EmbedFallback; news?: () => Promise<News | null>; uiDir?: string; log: (line: string) => void }): Promise<EmbedServer> {
   const token = randomBytes(32).toString('base64url');
   let port = 0;
-  const send = (res: http.ServerResponse, status: number, body: object): void => {
+  const send = (res: http.ServerResponse, status: number, body: object | null): void => {
     res.writeHead(status, { ...HEADERS, 'content-type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(body));
   };
@@ -86,6 +92,11 @@ export async function serveEmbed({ routes, fallback = async () => null, uiDir = 
     if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return refuse(res, 421, 'wrong_host', 'not this server');
     const url = new URL(req.url ?? '/', 'http://cchand');
     const method = req.method ?? 'GET';
+    const holds = (header: string): boolean => {
+      const given = req.headers[header];
+      return typeof given === 'string' && sameToken(given, token);
+    };
+    if (url.pathname === NEWS_PATH && method === 'GET') return holds(NEWS_HEADER) ? send(res, 200, await news()) : refuse(res, 403, 'no_token', 'not the plugin of this editor');
     if (!url.pathname.startsWith('/api/')) {
       const file = STATIC[url.pathname];
       if (file === undefined || method !== 'GET') return refuse(res, 404, 'not_found', 'no such page');
@@ -94,8 +105,7 @@ export async function serveEmbed({ routes, fallback = async () => null, uiDir = 
       res.end(data);
       return;
     }
-    const given = req.headers[TOKEN_HEADER];
-    if (typeof given !== 'string' || !sameToken(given, token)) return refuse(res, 403, 'no_token', 'this page lost its session: open cchand again from the editor');
+    if (!holds(TOKEN_HEADER)) return refuse(res, 403, 'no_token', 'this page lost its session: open cchand again from the editor');
     const body = method === 'GET' ? null : await readBody(req);
     if (body === undefined) return refuse(res, 400, 'bad_request', 'the request is not JSON of at most 1 MiB');
     const route = routes[`${method} ${url.pathname}`];

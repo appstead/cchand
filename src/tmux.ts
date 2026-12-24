@@ -3,6 +3,7 @@
 // with permissions bypassed.
 import * as path from 'node:path';
 import type { Runner } from './exec.js';
+import { menuOf } from './pane-menu.js';
 import type { SessionId } from './session-id.js';
 
 /** The tmux session of a Claude Code session: one per id, so starting twice finds the first. */
@@ -123,4 +124,19 @@ export async function typeReply({ runner, id, text }: { runner: Runner; id: Sess
   if (typed.code !== 0) return { ok: false, reason: 'not_running', message: 'the session does not run on the server' };
   await runner.run('tmux', ['send-keys', '-t', target, 'Enter']);
   return { ok: true };
+}
+
+export type ChooseResult = { ok: true } | { ok: false; reason: 'not_running' | 'menu_changed'; message: string };
+
+/**
+ * Picks an option of the menu Claude waits at, by its key alone: an Enter after it would answer the next one unseen.
+ * The label the user saw comes along, as the menu may have changed since.
+ */
+export async function choose({ runner, id, n, label }: { runner: Runner; id: SessionId; n: number; label: string }): Promise<ChooseResult> {
+  const tail = await paneTail({ runner, id });
+  if (tail === null) return { ok: false, reason: 'not_running', message: 'the session does not run on the server' };
+  const option = menuOf(tail)?.options.find((o) => o.n === n);
+  if (option === undefined || option.label !== label) return { ok: false, reason: 'menu_changed', message: 'Claude asks something else now: look again' };
+  const typed = await runner.run('tmux', ['send-keys', '-t', `=${tmuxName(id)}:`, '-l', String(option.n)]);
+  return typed.code === 0 ? { ok: true } : { ok: false, reason: 'not_running', message: 'the session does not run on the server' };
 }

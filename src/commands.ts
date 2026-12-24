@@ -18,7 +18,7 @@ import { cchandVersion } from './version.js';
 import { ensureServe, serveLog, UI_SESSION } from './serve-ensure.js';
 import { cchandCommand } from './hook.js';
 import { serveEmbed } from './embed.js';
-import { embedRoutes, proxyToServers } from './embed-api.js';
+import { embedApi, proxyToServers } from './embed-api.js';
 import { HostLink, Links } from './host-link.js';
 import { knownServers } from './servers.js';
 import { shellQuote, sshRemote } from './remote.js';
@@ -500,8 +500,8 @@ async function embed(io: Io): Promise<number> {
   await phone.sync(known.filter((s) => s.reachableForPhone));
   const rename = async (name: string): Promise<Laptop> => (laptop = await renameLaptop({ stateDir, hostname: os.hostname(), name }));
   const jobs = new Jobs({ nowMs: Date.now, log });
-  const routes = embedRoutes({ ...paths, home: io.home, me: () => laptop, rename, phone, version: await cchandVersion(), links, jobs, cli: io.cli, remoteOf: sshRemote, nowMs: Date.now });
-  const server = await serveEmbed({ routes, fallback: proxyToServers({ links }), log });
+  const { routes, news } = embedApi({ ...paths, home: io.home, me: () => laptop, rename, phone, version: await cchandVersion(), links, jobs, cli: io.cli, remoteOf: sshRemote, nowMs: Date.now });
+  const server = await serveEmbed({ routes, news, fallback: proxyToServers({ links }), log });
   // Listened for before the line goes out: the editor may stop it as soon as it reads it.
   const stopped = new Promise<void>((resolve) => {
     process.stdin.once('end', resolve);

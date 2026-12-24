@@ -3,7 +3,7 @@
 import type { ExecResult, Runner } from './exec.js';
 
 export type Login =
-  | { state: 'signed-in'; /** When the login ends, as `claude auth status` says; null for a key that does not end. */ expiresAt: string | null }
+  | { state: 'signed-in'; /** When the login ends, as `claude auth status` says; null for a key that does not end. */ expiresAt: string | null; /** Whose it is, when `claude auth status` says. */ email?: string }
   | { state: 'signed-out' }
   /** Signed out, and the login it had has run out: screen 5 asks to sign in again. */
   | { state: 'expired'; expiredAt: string }
@@ -19,6 +19,7 @@ export interface Readiness {
 }
 
 const MAX_VERSION_LENGTH = 40;
+const MAX_EMAIL = 254;
 
 function versionOf(r: ExecResult): string | null {
   if (r.code !== 0) return null;
@@ -37,7 +38,8 @@ export function parseLogin({ stdout, nowMs }: { stdout: string; nowMs: number })
   if (typeof parsed !== 'object' || parsed === null || !('loggedIn' in parsed) || typeof parsed.loggedIn !== 'boolean') return { state: 'unknown' };
   const raw = 'loginExpiresAt' in parsed ? parsed.loginExpiresAt : null;
   const expiresAt = typeof raw === 'string' && Number.isFinite(Date.parse(raw)) ? raw : null;
-  if (parsed.loggedIn) return { state: 'signed-in', expiresAt };
+  const email = 'email' in parsed && typeof parsed.email === 'string' ? parsed.email.slice(0, MAX_EMAIL) : '';
+  if (parsed.loggedIn) return { state: 'signed-in', expiresAt, ...(email !== '' && { email }) };
   return expiresAt !== null && Date.parse(expiresAt) <= nowMs ? { state: 'expired', expiredAt: expiresAt } : { state: 'signed-out' };
 }
 
