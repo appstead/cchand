@@ -5,6 +5,9 @@ import type { EmbedFallback, EmbedReply, EmbedRoutes } from './embed.js';
 import { localRows, mergeServers, parseMovedList, parseServerList, type ServerView } from './embed-sessions.js';
 import { allHandoffs, markMoved, readHandoff } from './handoff.js';
 import type { ServerLinks } from './host-link.js';
+import { installWork, INSTALL_STEPS } from './install-there.js';
+import { NewsReader, type News } from './embed-news.js';
+import { localRunner } from './exec.js';
 import { readClientLog } from './connect.js';
 import { MAX_NAME, parseLaptopId, parseLaptopName, type Laptop } from './laptop-id.js';
 import type { PhoneTunnels } from './phone-links.js';
@@ -12,7 +15,7 @@ import { checkSend, laptopNamed, pullSession, pushSession, serverLaptops, PULL_S
 import type { Remote } from './remote.js';
 import { chooseCheckout, forgetCheckout, listCheckouts } from './checkouts.js';
 import * as os from 'node:os';
-import { actOnTask, machineOf, MAX_FEEDBACK, OPTION, serverTasks, taskQuestion, TASK_ID, type TaskAction } from './claudestrator-tasks.js';
+import { actOnTask, machineOf, MAX_FEEDBACK, OPTION, serverTasks, taskQuestion, TASK_ID, type ServerTasks, type TaskAction } from './claudestrator-tasks.js';
 import { addServer, claudestratorMachines, claudestratorTaskMachines, knownServers, readServers, removeServer, setReachableForPhone, type Server, type TaskMachine } from './servers.js';
 import { parseSessionId, type SessionId } from './session-id.js';
 import { MAX_TRASHED, restoreSessions, trashSessions } from './session-trash.js';
@@ -68,7 +71,8 @@ function jobFailure(f: Failure): { ok: false } & JobFailure {
   return { ok: false, reason: f.reason, message: f.message, ...(findings !== undefined && { findings }) };
 }
 
-export function embedRoutes(ctx: EmbedContext): EmbedRoutes {
+/** The page's calls, and what Claudestrator is told waits here. */
+export function embedApi(ctx: EmbedContext): { routes: EmbedRoutes; news: () => Promise<News | null> } {
   const { stateDir, links, jobs, phone } = ctx;
   /** Each server's list as last read, shown while it cannot be reached. */
   const lastListed = new Map<string, { list: NonNullable<ServerView['list']>; at: number }>();
@@ -144,7 +148,16 @@ export function embedRoutes(ctx: EmbedContext): EmbedRoutes {
     return { status: 202, body: { ok: true, job: jobs.start({ kind, session: id, steps, work }).job } };
   }
 
-  return {
+  const allTasks = async (): Promise<ServerTasks[]> => {
+    const [all, machines] = await Promise.all([servers(), claudestratorTaskMachines({ home: ctx.home })]);
+    return tasksOf.list({ servers: all, machines });
+  };
+  const listed = async (me: Laptop) => mergeServers({ me, servers: await Promise.all((await servers()).map(viewOf)) });
+  const reader = new NewsReader({ sessions: () => listed(ctx.me()), tasks: allTasks, nowMs: ctx.nowMs });
+  /** An install under way, by its server: a second try follows the first. */
+  const installing = new Map<string, string>();
+
+  const routes: EmbedRoutes = {
     'GET /api/me': async () => ({ status: 200, body: { ok: true, laptop: ctx.me(), version: ctx.version } }),
 
     /** Renames this laptop; its tunnels say hello again, so the servers show the new name. */
@@ -194,6 +207,29 @@ export function embedRoutes(ctx: EmbedContext): EmbedRoutes {
       return { status: 200, body: { ok: true } };
     },
 
+    /** Tries a server that is not reachable again now, rather than when its pause ends. */
+    'POST /api/servers/retry': async ({ body }) => {
+      const server = await serverNamed(field(body, 'server'));
+      const link = server === null ? undefined : links.get(server.name);
+      if (link === undefined) return refuse(400, 'bad_request', 'name a server in the list');
+      link.retry();
+      return { status: 200, body: { ok: true } };
+    },
+
+    /** Installs this laptop's cchand on a server that has none, once the user agreed. */
+    'POST /api/servers/install': async ({ body }) => {
+      const server = await serverNamed(field(body, 'server'));
+      if (server === null) return refuse(400, 'bad_request', 'name a server in the list');
+      if (field(body, 'confirmed') !== true) return refuse(409, 'needs_confirmation', `installing cchand on ${server.name} needs your yes`);
+      const running = jobs.get(installing.get(server.name) ?? '');
+      if (running?.state === 'running') return { status: 202, body: { ok: true, job: running } };
+      const work = installWork({ remote: ctx.remoteOf(server.ssh), runner: localRunner });
+      const { job, done } = jobs.start({ kind: 'install', session: null, steps: INSTALL_STEPS, work });
+      installing.set(server.name, job.id);
+      void done.then(() => (job.state === 'done' ? links.get(server.name)?.retry() : undefined));
+      return { status: 202, body: { ok: true, job } };
+    },
+
     'POST /api/servers/remove': async ({ body }) => {
       const name = field(body, 'name');
       if (typeof name !== 'string') return refuse(400, 'bad_request', 'name the server');
@@ -205,8 +241,7 @@ export function embedRoutes(ctx: EmbedContext): EmbedRoutes {
 
     /** Claudestrator's tasks on each server that is one of its machines, as `claudestrator tasks` says there. */
     'GET /api/tasks': async () => {
-      const [all, machines] = await Promise.all([servers(), claudestratorTaskMachines({ home: ctx.home })]);
-      return { status: 200, body: { ok: true, servers: await tasksOf.list({ servers: all, machines }) } };
+      return { status: 200, body: { ok: true, servers: await allTasks() } };
     },
 
     /** The question a task there waits on, with its options. */
@@ -225,6 +260,7 @@ export function embedRoutes(ctx: EmbedContext): EmbedRoutes {
       if (action === null) return refuse(400, 'bad_request', `the action is stop, resume, bring, or answer with an option (and feedback up to ${MAX_FEEDBACK} characters)`);
       const r = await actOnTask({ remote: ctx.remoteOf(at.machine.ssh), machine: at.machine, taskId: at.taskId, action });
       tasksOf.forget(at.server);
+      reader.forget();
       return r.ok ? { status: 200, body: { ok: true, value: r.value } } : refuse(r.code === 'needs_yes' ? 409 : 502, r.code, r.message);
     },
 
@@ -248,10 +284,10 @@ export function embedRoutes(ctx: EmbedContext): EmbedRoutes {
     'GET /api/sessions': async () => {
       const me = ctx.me();
       const all = await servers();
-      const views = await Promise.all(all.map(viewOf));
+      const merged = await listed(me);
       await learnMoves({ all, me });
       const local = await localRows({ claudeDir: ctx.claudeDir, stateDir, nowMs: ctx.nowMs() });
-      return { status: 200, body: { ok: true, me, laptop: local, ...mergeServers({ me, servers: views }) } };
+      return { status: 200, body: { ok: true, me, laptop: local, ...merged } };
     },
 
     /** What a send would meet, nothing sent: the session here, its code and settings, and the server. */
@@ -357,6 +393,7 @@ export function embedRoutes(ctx: EmbedContext): EmbedRoutes {
       return job === undefined ? refuse(404, 'not_found', 'no such job') : { status: 200, body: { ok: true, job } };
     },
   };
+  return { routes, news: () => reader.read() };
 }
 
 const PROXIED = /^\/api\/servers\/([^/]{1,300})\/([a-z][a-z/-]{0,40})$/;

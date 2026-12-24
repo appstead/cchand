@@ -12,7 +12,7 @@ import { parseSessionId, type SessionId } from '../src/session-id.js';
 import { webRoutes } from '../src/web-api.js';
 import { mergeSessions, parseLaptopSessions, serverSessions, serverState, type LaptopSession, type ServerSession } from '../src/web-sessions.js';
 import type { Device } from '../src/web-auth.js';
-import { saidOf, TAIL_MESSAGES } from '../src/transcript-tail.js';
+import { saidOf, TAIL_MESSAGES, transcriptTail } from '../src/transcript-tail.js';
 import { laptopWithSession, LINUX, MAC, serverHome, sessionLine, tmp } from './helpers.js';
 
 const sid = (s: string): SessionId => {
@@ -154,23 +154,27 @@ test('GET /api/sessions: each laptop through its own client and the sessions her
   assert.deepEqual((away['sessions'] as { id: string }[]).map((s) => s.id).sort(), [A, B]);
 });
 
-test('GET /api/status: Claude here is asked at most every 30 s; the laptop is connected or not', async () => {
+test('GET /api/status: Claude here is asked at most every 30 s; since when the server is up; whose sign-in it is, only to its owner', async () => {
   let now = NOW;
   let calls = 0;
   const claude: Runner = {
     run: async (_c, args) => {
       calls++;
-      return args[0] === '--version' ? { code: 0, stdout: '2.1.337 (Claude Code)\n', stderr: '' } : { code: 0, stdout: '{"loggedIn":true,"loginExpiresAt":null}', stderr: '' };
+      return args[0] === '--version' ? { code: 0, stdout: '2.1.337 (Claude Code)\n', stderr: '' } : { code: 0, stdout: '{"loggedIn":true,"loginExpiresAt":null,"email":"you@example.com"}', stderr: '' };
     },
   };
   const home = tmp('server-home');
   const routes = webRoutes({ home, runner: tmuxWith([]), claudeRunner: claude, cli: { node: '/n', script: '/s' }, nowMs: () => now, log: () => undefined, pause: async () => undefined });
-  const status = async () => {
+  const status = async (via: 'browser' | 'owner' | 'telegram' = 'browser') => {
     const route = routes['GET /api/status'];
     assert.ok(route);
-    return (await route({ method: 'GET', path: '/api/status', query: new URLSearchParams(), body: null, device, via: 'browser' })).body as Record<string, unknown>;
+    return (await route({ method: 'GET', path: '/api/status', query: new URLSearchParams(), body: null, device, via })).body as Record<string, unknown>;
   };
-  assert.deepEqual(await status(), { ok: true, claude: { claude: '2.1.337', login: { state: 'signed-in', expiresAt: null }, ready: true }, laptops: [] });
+  const { upSince, ...first } = await status();
+  assert.deepEqual(first, { ok: true, claude: { claude: '2.1.337', login: { state: 'signed-in', expiresAt: null }, ready: true }, laptops: [] });
+  assert.ok(Date.parse(String(upSince)) < now);
+  assert.doesNotMatch(JSON.stringify(await status('telegram')), /example\.com/);
+  assert.match(JSON.stringify(await status('owner')), /you@example\.com/);
   now += 29_000;
   await status();
   assert.equal(calls, 2);
@@ -193,6 +197,33 @@ test('saidOf: what you wrote and what Claude answered, as text; tools, thinking,
     assert.equal(saidOf(line(v)), null, JSON.stringify(v));
   assert.equal(saidOf('{broken'), null);
   assert.match(saidOf(line({ type: 'user', message: { content: 'the key is AKIAABCDEFGHIJKLMNOP' } }))?.text ?? '', /^\(hidden/);
+});
+
+test('transcriptTail: with steps, the files Claude changed and the commands it ran, how each went; a command with a credential is hidden', async () => {
+  const file = path.join(tmp('transcript'), 't.jsonl');
+  const use = (id: string, name: string, input: object) => ({ type: 'assistant', cwd: '/w/api', message: { content: [{ type: 'tool_use', id, name, input }] } });
+  const result = (id: string, o: object = {}, toolUseResult?: object) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, ...o }] }, ...(toolUseResult && { toolUseResult }) });
+  const lines = [
+    { type: 'user', message: { content: 'Seed the orders' } },
+    use('1', 'Write', { file_path: '/w/api/k6/a.js' }),
+    result('1', {}, { type: 'create', content: 'a\nb\n', structuredPatch: [] }),
+    use('2', 'Edit', { file_path: '/etc/hosts' }),
+    result('2', {}, { structuredPatch: [{ lines: [' x', '+a', '+b', '-c'] }] }),
+    use('3', 'Bash', { command: 'npm test\necho done' }),
+    result('3', { is_error: true }),
+    use('4', 'Bash', { command: 'curl -H AKIAABCDEFGHIJKLMNOP x' }),
+    use('5', 'Read', { file_path: '/w/api/x' }),
+    { type: 'assistant', isSidechain: true, message: { content: [{ type: 'tool_use', id: '6', name: 'Bash', input: { command: 'ls' } }] } },
+  ];
+  fs.writeFileSync(file, lines.map((l) => JSON.stringify(l)).join('\n'));
+  assert.deepEqual((await transcriptTail({ file, steps: true })).map((t) => ('step' in t ? t.step : t.text)), [
+    'Seed the orders',
+    { kind: 'file', what: 'k6/a.js', ok: true, added: 2, removed: 0 },
+    { kind: 'file', what: '/etc/hosts', ok: true, added: 2, removed: 1 },
+    { kind: 'run', what: 'npm test', ok: false },
+    { kind: 'run', what: '(hidden: it looks like it holds a credential)', ok: null },
+  ]);
+  assert.equal((await transcriptTail({ file, steps: false })).length, 1, 'the phone gets the words alone');
 });
 
 test('GET /api/transcript, GET /api/changes and POST /api/stop: only for a session that runs here', async () => {

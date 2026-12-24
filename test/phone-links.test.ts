@@ -8,7 +8,7 @@ import * as path from 'node:path';
 import { connectFiles, LOG, readClientLog, type TunnelArgs } from '../src/connect.js';
 import { exec } from '../src/exec.js';
 import type { Laptop } from '../src/laptop-id.js';
-import { embedRoutes } from '../src/embed-api.js';
+import { embedApi } from '../src/embed-api.js';
 import { PhoneLinks, type PhoneTunnels } from '../src/phone-links.js';
 import { Jobs } from '../src/web-jobs.js';
 import type { Remote } from '../src/remote.js';
@@ -129,13 +129,14 @@ test('setReachableForPhone keeps the rest of the list, and adds a server that wa
   assert.equal(fs.statSync(serversFile(stateDir)).mode & 0o777, 0o600);
 });
 
-test('readClientLog: the last lines, and of each only when, the method and how it ended', async () => {
+test('readClientLog: the last lines, and of each only when, the method, how it ended, which server asked and of which session', async () => {
   const stateDir = tmp('state');
-  const lines = Array.from({ length: 60 }, (_, i) => JSON.stringify({ at: `2026-12-14T10:00:${String(i % 60).padStart(2, '0')}Z`, method: i % 2 === 0 ? 'list' : 'get-session', status: 200, reason: 'ok', id: LINUX.id, files: 3 }));
+  const lines = Array.from({ length: 60 }, (_, i) => JSON.stringify({ at: `2026-12-14T10:00:${String(i % 60).padStart(2, '0')}Z`, method: i % 2 === 0 ? 'list' : 'get-session', status: 200, reason: 'ok', id: i % 2 === 0 ? 'x' : LINUX.id, server: i % 2 === 0 ? '-oProxyCommand=x' : 'me@oracle', files: 3 }));
   fs.writeFileSync(path.join(stateDir, LOG), `${lines.join('\n')}\nnot json\n`);
   const entries = await readClientLog({ stateDir, max: 50 });
   assert.equal(entries.length, 50);
-  assert.deepEqual(entries.at(-1), { at: '2026-12-14T10:00:59Z', method: 'get-session', status: 200, reason: 'ok' });
+  assert.deepEqual(entries.at(-1), { at: '2026-12-14T10:00:59Z', method: 'get-session', status: 200, reason: 'ok', server: 'me@oracle', id: LINUX.id });
+  assert.deepEqual(entries.at(-2), { at: '2026-12-14T10:00:58Z', method: 'list', status: 200, reason: 'ok' }, 'a host or an id out of form is left out');
   assert.deepEqual(await readClientLog({ stateDir: tmp('none'), max: 50 }), []);
 });
 
@@ -151,7 +152,7 @@ test('the page: rename says hello again on every tunnel; the switch writes the l
     reconnect: async () => void did.push('reconnect'),
   };
   let me: Laptop = MAC;
-  const routes = embedRoutes({
+  const { routes } = embedApi({
     claudeDir: path.join(home, '.claude'),
     stateDir,
     home,

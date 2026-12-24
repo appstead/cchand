@@ -5,9 +5,9 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { embedRoutes, proxyToServers, type EmbedContext } from '../src/embed-api.js';
+import { embedApi, proxyToServers, type EmbedContext } from '../src/embed-api.js';
 import { localRows, mergeServers, parseServerList, type RemoteRow, type ServerView } from '../src/embed-sessions.js';
-import type { EmbedReply } from '../src/embed.js';
+import type { EmbedReply, EmbedRoutes } from '../src/embed.js';
 import { readHandoff, recordHandoff } from '../src/handoff.js';
 import type { LinkReply, LinkState, ServerLink, ServerLinks } from '../src/host-link.js';
 import { parseLaptopId, type Laptop } from '../src/laptop-id.js';
@@ -129,7 +129,7 @@ test('localRows: each row carries its name, and a session whose folder is gone s
 
 test('POST /api/sessions/delete and /restore: by ids only, at most 500; what went and what did not, then back again', async () => {
   const a = laptopWithSession({ id, oldMs: OLD });
-  const routes = embedRoutes(context({ laptop: MAC, ...a, links: linksOf({}), remoteOf: () => assert.fail() }));
+  const routes = embedApi(context({ laptop: MAC, ...a, links: linksOf({}), remoteOf: () => assert.fail() })).routes;
   for (const body of [null, { ids: [] }, { ids: ['../x'] }, { ids: Array.from({ length: 501 }, () => id) }, { ids: id }]) {
     assert.equal((await ask(routes, 'POST /api/sessions/delete', body)).status, 400, JSON.stringify(body).slice(0, 60));
   }
@@ -192,6 +192,7 @@ function fakeLink({ state, sessions = { ok: true, laptops: [], sessions: [] }, c
   return {
     asked,
     state: () => state,
+    retry: () => undefined,
     call: async ({ route, body }): Promise<LinkReply> => {
       asked.push({ route, body });
       if (state.state !== 'ready') return { status: 503, body: { ok: false } };
@@ -214,14 +215,14 @@ function context({ laptop, claudeDir, stateDir, home, links, remoteOf }: Pick<Em
   return { me: () => laptop, rename: async () => assert.fail('not renamed'), phone: NO_PHONE, claudeDir, stateDir, home, links, remoteOf, version: '0.9.0', jobs: new Jobs({ nowMs: Date.now, log: () => undefined }), cli: { node: process.execPath, script: CLI_SCRIPT }, nowMs: () => NOW };
 }
 
-async function ask(routes: ReturnType<typeof embedRoutes>, key: string, body: unknown = null, query = ''): Promise<EmbedReply> {
+async function ask(routes: EmbedRoutes, key: string, body: unknown = null, query = ''): Promise<EmbedReply> {
   const handler = routes[key];
   assert.ok(handler, key);
   return handler({ query: new URLSearchParams(query), body });
 }
 
 /** The job, once it has ended. */
-async function ended(routes: ReturnType<typeof embedRoutes>, reply: EmbedReply): Promise<Job> {
+async function ended(routes: EmbedRoutes, reply: EmbedReply): Promise<Job> {
   assert.equal(reply.status, 202, JSON.stringify(reply.body));
   const jobId = (reply.body as { job: Job }).job.id;
   for (let i = 0; i < 1000; i++) {
@@ -240,7 +241,7 @@ test('send check: a server not reachable or not signed in blocks it; one the ses
     oracle: fakeLink({ state: READY, claudeReady: false }),
     gone: fakeLink({ state: { state: 'unreachable', error: 'ssh: connect to host gone port 22: Connection refused', retryAt: AT } }),
   });
-  const routes = embedRoutes(context({ laptop: MAC, ...a, links, remoteOf: () => assert.fail('nothing is sent') }));
+  const routes = embedApi(context({ laptop: MAC, ...a, links, remoteOf: () => assert.fail('nothing is sent') })).routes;
   const check = async (body: object) => (await ask(routes, 'POST /api/send/check', { id, ...body })).body as { blocked: boolean; checks: { key: string; ok: boolean | null; label: string; detail?: string }[] };
   const server = async (body: object) => (await check(body)).checks.find((c) => c.key === 'server');
   assert.deepEqual(await server({ server: 'gone' }), { key: 'server', ok: false, label: 'gone is not reachable now', detail: 'ssh: connect to host gone port 22: Connection refused' });
@@ -259,9 +260,10 @@ test('the list: this laptop, its servers (one unreachable, last seen), and the s
   let state: LinkState = READY;
   const link: ServerLink = {
     state: () => state,
+    retry: () => undefined,
     call: async () => (state.state === 'ready' ? { status: 200, body: { ok: true, laptops: [{ ...MAC, connected: true }], sessions: [row({ id: parked, where: 'server', state: 'parked', for: MAC, from: LINUX })] } } : { status: 503, body: { ok: false } }),
   };
-  const routes = embedRoutes(context({ laptop: MAC, ...a, links: linksOf({ oracle: link }), remoteOf: () => assert.fail() }));
+  const routes = embedApi(context({ laptop: MAC, ...a, links: linksOf({ oracle: link }), remoteOf: () => assert.fail() })).routes;
   type List = { me: Laptop; laptop: { id: string }[]; waiting: { id: string; server: string }[]; servers: { name: string; state: string; cachedAt?: string; sessions: unknown[] | null }[] };
   const first = (await ask(routes, 'GET /api/sessions')).body as List;
   assert.deepEqual([first.me, first.laptop.map((r) => r.id), first.waiting.map((w) => [w.id, w.server])], [MAC, [id], [[parked, 'oracle']]]);
@@ -278,7 +280,7 @@ test('Send, then Bring back, as jobs with their steps; a session Claude writes o
   const remote = fakeRemote(s);
   fs.mkdirSync(a.stateDir, { recursive: true });
   fs.writeFileSync(serversFile(a.stateDir), JSON.stringify([{ name: 'droplet', ssh: 'droplet' }]));
-  const routes = embedRoutes(context({ laptop: MAC, ...a, links: linksOf({ droplet: fakeLink({ state: READY }) }), remoteOf: () => remote }));
+  const routes = embedApi(context({ laptop: MAC, ...a, links: linksOf({ droplet: fakeLink({ state: READY }) }), remoteOf: () => remote })).routes;
 
   const sent = await ended(routes, await ask(routes, 'POST /api/send', { id, server: 'droplet' }));
   assert.equal(sent.state, 'done', JSON.stringify(sent.failure));
@@ -311,7 +313,7 @@ test('Send to another laptop, then Take there: without a checkout it asks for on
   await helloLaptop({ home: s.home, laptop: LINUX, nowMs: NOW });
   fs.mkdirSync(a.stateDir, { recursive: true });
   fs.writeFileSync(serversFile(a.stateDir), JSON.stringify([{ name: 'droplet', ssh: 'droplet' }]));
-  const fromA = embedRoutes(context({ laptop: MAC, ...a, links: linksOf({ droplet: fakeLink({ state: READY }) }), remoteOf: () => remote }));
+  const fromA = embedApi(context({ laptop: MAC, ...a, links: linksOf({ droplet: fakeLink({ state: READY }) }), remoteOf: () => remote })).routes;
   const sent = await ended(fromA, await ask(fromA, 'POST /api/send', { id, server: 'droplet', for: LINUX.id }));
   assert.equal(sent.state, 'done', JSON.stringify(sent.failure));
   assert.deepEqual(sent.result?.['for'], LINUX);
@@ -320,7 +322,7 @@ test('Send to another laptop, then Take there: without a checkout it asks for on
   const b = { home: bHome, claudeDir: path.join(bHome, '.claude'), stateDir: path.join(bHome, '.cchand') };
   fs.mkdirSync(b.stateDir, { recursive: true });
   fs.writeFileSync(serversFile(b.stateDir), JSON.stringify([{ name: 'droplet', ssh: 'droplet' }]));
-  const onB = embedRoutes(context({ laptop: LINUX, ...b, links: linksOf({ droplet: fakeLink({ state: READY }) }), remoteOf: () => remote }));
+  const onB = embedApi(context({ laptop: LINUX, ...b, links: linksOf({ droplet: fakeLink({ state: READY }) }), remoteOf: () => remote })).routes;
   const asked = await ended(onB, await ask(onB, 'POST /api/take', { id, server: 'droplet' }));
   assert.deepEqual([asked.state, asked.failure?.reason], ['failed', 'need_checkout']);
 
@@ -342,13 +344,14 @@ test('the list asks each server which sessions this laptop sent it another lapto
   const asked: string[] = [];
   const link: ServerLink = {
     state: () => READY,
+    retry: () => undefined,
     call: async ({ route, query }) => {
       asked.push(`${route}?${query.toString()}`);
       if (route === 'moved') return { status: 200, body: { ok: true, moved: [{ id, to: LINUX, at: AT }, { id: sid('f0000000-0000-4000-8000-000000000001'), to: LINUX, at: AT }] } };
       return { status: 200, body: { ok: true, laptops: [], sessions: [] } };
     },
   };
-  const routes = embedRoutes(context({ laptop: MAC, ...a, links: linksOf({ oracle: link }), remoteOf: () => assert.fail() }));
+  const routes = embedApi(context({ laptop: MAC, ...a, links: linksOf({ oracle: link }), remoteOf: () => assert.fail() })).routes;
   const list = (await ask(routes, 'GET /api/sessions')).body as { laptop: { id: string; state: string; movedTo?: string }[] };
   assert.deepEqual(list.laptop.map((r) => [r.id, r.state, r.movedTo]), [[id, 'moved', 'thinkpad']]);
   assert.ok(asked.includes(`moved?ids=${id}`), JSON.stringify(asked));
@@ -382,39 +385,67 @@ test("the Tasks page's calls: each server's tasks, a task's question, and an act
     host,
     run: async (command: string, args: readonly string[]) => {
       ran.push([host, command, ...args]);
-      if (args[0] === 'tasks') return { code: 0, stdout: JSON.stringify([{ taskId: 'CP-1384', title: 'Inactivity timeout', status: 'Plan approval', state: 'waiting', updatedAt: AT }]), stderr: '' };
-      if (args[0] === 'status') return { code: 0, stdout: JSON.stringify({ taskId: 'CP-1384', status: 'Plan approval', checkpoint: { id: 'approve-plan', options: ['change', 'stop'], text: '## Plan' } }), stderr: '' };
+      if (args[0] === 'tasks') return { code: 0, stdout: JSON.stringify([{ taskId: 'SHOP-84', title: 'Session timeout', status: 'Plan approval', state: 'waiting', updatedAt: AT }]), stderr: '' };
+      if (args[0] === 'status') return { code: 0, stdout: JSON.stringify({ taskId: 'SHOP-84', status: 'Plan approval', checkpoint: { id: 'approve-plan', options: ['change', 'stop'], text: '## Plan' } }), stderr: '' };
       return answer;
     },
     upload: async () => assert.fail('nothing is copied'),
     download: async () => assert.fail('nothing is copied'),
   });
-  const routes = embedRoutes(context({ laptop: MAC, claudeDir: path.join(home, '.claude'), stateDir, home, links: linksOf({}), remoteOf }));
+  const routes = embedApi(context({ laptop: MAC, claudeDir: path.join(home, '.claude'), stateDir, home, links: linksOf({}), remoteOf })).routes;
 
   const listed = (await ask(routes, 'GET /api/tasks')).body as { servers: { server: string; machine: string | null; tasks: { id: string }[] | null }[] };
-  assert.deepEqual(listed.servers.map((s) => [s.server, s.machine, s.tasks?.map((t) => t.id) ?? null]), [['oracle', 'oracle', ['CP-1384']], ['box', null, null]]);
+  assert.deepEqual(listed.servers.map((s) => [s.server, s.machine, s.tasks?.map((t) => t.id) ?? null]), [['oracle', 'oracle', ['SHOP-84']], ['box', null, null]]);
 
-  const asked = await ask(routes, 'GET /api/tasks/question', null, 'server=oracle&task=CP-1384');
+  const asked = await ask(routes, 'GET /api/tasks/question', null, 'server=oracle&task=SHOP-84');
   assert.deepEqual(asked.body, { ok: true, status: 'Plan approval', question: { id: 'approve-plan', options: ['change', 'stop'], text: '## Plan' } });
 
   answer = { code: 0, stdout: '{"offer":{"to":"x"}}', stderr: '' };
-  assert.equal((await ask(routes, 'POST /api/tasks/act', { server: 'oracle', taskId: 'CP-1384', action: 'bring' })).status, 200);
-  assert.deepEqual(ran.at(-1), ['claudestrator-oracle', '.local/bin/claudestrator', 'handoff', 'offer', 'CP-1384', '--to', os.hostname(), '--json', '--workspace', 'workspace'], 'offered to this laptop as Claudestrator here names it');
-  await ask(routes, 'POST /api/tasks/act', { server: 'oracle', taskId: 'CP-1384', action: 'answer', option: 'change', feedback: 'Plan it on the laptop' });
-  assert.deepEqual(ran.at(-1)?.slice(2, 7), ['answer', 'CP-1384', 'change', '--feedback', 'Plan it on the laptop']);
+  assert.equal((await ask(routes, 'POST /api/tasks/act', { server: 'oracle', taskId: 'SHOP-84', action: 'bring' })).status, 200);
+  assert.deepEqual(ran.at(-1), ['claudestrator-oracle', '.local/bin/claudestrator', 'handoff', 'offer', 'SHOP-84', '--to', os.hostname(), '--json', '--workspace', 'workspace'], 'offered to this laptop as Claudestrator here names it');
+  await ask(routes, 'POST /api/tasks/act', { server: 'oracle', taskId: 'SHOP-84', action: 'answer', option: 'change', feedback: 'Plan it on the laptop' });
+  assert.deepEqual(ran.at(-1)?.slice(2, 7), ['answer', 'SHOP-84', 'change', '--feedback', 'Plan it on the laptop']);
   answer = { code: 1, stdout: '', stderr: '{"error":{"code":"needs_yes","message":"push sends this out"}}' };
-  assert.deepEqual(await ask(routes, 'POST /api/tasks/act', { server: 'oracle', taskId: 'CP-1384', action: 'answer', option: 'push' }), { status: 409, body: { ok: false, reason: 'needs_yes', message: 'push sends this out' } });
+  assert.deepEqual(await ask(routes, 'POST /api/tasks/act', { server: 'oracle', taskId: 'SHOP-84', action: 'answer', option: 'push' }), { status: 409, body: { ok: false, reason: 'needs_yes', message: 'push sends this out' } });
 
   const before = ran.length;
   const bad: [unknown, number][] = [
-    [{ server: 'oracle', taskId: 'CP-1384', action: 'rm' }, 400],
-    [{ server: 'oracle', taskId: 'CP-1384', action: 'answer', option: '--yes' }, 400],
-    [{ server: 'oracle', taskId: 'CP-1384', action: 'answer', option: 'change', feedback: 'x'.repeat(4001) }, 400],
+    [{ server: 'oracle', taskId: 'SHOP-84', action: 'rm' }, 400],
+    [{ server: 'oracle', taskId: 'SHOP-84', action: 'answer', option: '--yes' }, 400],
+    [{ server: 'oracle', taskId: 'SHOP-84', action: 'answer', option: 'change', feedback: 'x'.repeat(4001) }, 400],
     [{ server: 'oracle', taskId: '--help', action: 'stop' }, 400],
-    [{ server: 'nowhere', taskId: 'CP-1384', action: 'stop' }, 400],
-    [{ server: 'box', taskId: 'CP-1384', action: 'stop' }, 404],
+    [{ server: 'nowhere', taskId: 'SHOP-84', action: 'stop' }, 400],
+    [{ server: 'box', taskId: 'SHOP-84', action: 'stop' }, 404],
   ];
   for (const [body, status] of bad) assert.equal((await ask(routes, 'POST /api/tasks/act', body)).status, status, JSON.stringify(body).slice(0, 80));
   assert.equal((await ask(routes, 'GET /api/tasks/question', null, 'server=oracle&task=-x')).status, 400);
   assert.equal(ran.length, before, 'none of them reached the server');
+});
+
+test('POST /api/servers/retry wakes the link of a server in the list; /install needs a yes and a server in the list', async () => {
+  const home = tmp('home');
+  const stateDir = path.join(tmp('state'), '.cchand');
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.writeFileSync(serversFile(stateDir), JSON.stringify([{ name: 'oracle', ssh: 'oracle' }]));
+  let woken = 0;
+  const link: ServerLink = { ...fakeLink({ state: READY }), retry: () => void woken++ };
+  const ran: string[] = [];
+  const remoteOf = (host: string) => ({
+    host,
+    run: async (command: string) => (ran.push(`${host} ${command}`), { code: 127, stdout: '', stderr: '' }),
+    upload: async () => assert.fail('nothing is copied'),
+    download: async () => assert.fail('nothing is copied'),
+  });
+  const { routes } = embedApi(context({ laptop: MAC, claudeDir: path.join(home, '.claude'), stateDir, home, links: linksOf({ oracle: link }), remoteOf }));
+  assert.equal((await ask(routes, 'POST /api/servers/retry', { server: 'oracle' })).status, 200);
+  assert.equal(woken, 1);
+  assert.equal((await ask(routes, 'POST /api/servers/retry', { server: 'nowhere' })).status, 400);
+  assert.equal((await ask(routes, 'POST /api/servers/install', { server: 'oracle' })).status, 409);
+  assert.equal((await ask(routes, 'POST /api/servers/install', { server: '-oProxyCommand=x', confirmed: true })).status, 400);
+  assert.deepEqual(ran, []);
+  const started = (await ask(routes, 'POST /api/servers/install', { server: 'oracle', confirmed: true })).body as { job: { id: string; kind: string; session: null } };
+  assert.deepEqual([started.job.kind, started.job.session], ['install', null]);
+  for (let i = 0; i < 50 && ran.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
+  const ended = (await ask(routes, 'GET /api/job', null, `id=${started.job.id}`)).body as { job: { state: string; failure: { reason: string } } };
+  assert.deepEqual([ended.job.state, ended.job.failure.reason, ran], ['failed', 'no_node', ['oracle node']]);
 });

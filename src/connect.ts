@@ -8,9 +8,11 @@ import * as http from 'node:http';
 import * as path from 'node:path';
 import { handle, type ClientContext, type Reply } from './client-api.js';
 import { writeParcel } from './parcel.js';
+import { isHost } from './handoff.js';
 import type { Laptop } from './laptop-id.js';
 import type { Remote } from './remote.js';
 import { laptopSocketOf } from './server-paths.js';
+import { parseSessionId, type SessionId } from './session-id.js';
 
 export const LOG = 'client.log';
 
@@ -21,12 +23,15 @@ export function connectFiles({ stateDir, host }: { stateDir: string; host: strin
   return { socket: path.join(stateDir, 'connect', `${key}.sock`), lock: path.join(stateDir, 'connect', `${key}.lock`) };
 }
 
-/** One line of `client.log` as the page shows it: when, which method, and how it ended; nothing else is read. */
+/** One line of `client.log` as the page shows it: when, which method, how it ended, which server asked, of which session. */
 export interface ClientLogEntry {
   at: string;
   method: string;
   status: number;
   reason?: string;
+  /** The server that asked, by its ssh host, and the session it named. */
+  server?: string;
+  id?: SessionId;
 }
 
 /** The last `max` lines of the log, from its last 64 KiB: it grows by a line a request and is never rotated. */
@@ -54,9 +59,10 @@ export async function readClientLog({ stateDir, max }: { stateDir: string; max: 
       return [];
     }
     if (typeof v !== 'object' || v === null) return [];
-    const { at, method, status, reason } = v as Record<string, unknown>;
+    const { at, method, status, reason, server, id: named } = v as Record<string, unknown>;
+    const id = parseSessionId(named);
     if (typeof at !== 'string' || typeof method !== 'string' || typeof status !== 'number') return [];
-    return [{ at: at.slice(0, 40), method: method.slice(0, 40), status, ...(typeof reason === 'string' && { reason: reason.slice(0, 40) }) }];
+    return [{ at: at.slice(0, 40), method: method.slice(0, 40), status, ...(typeof reason === 'string' && { reason: reason.slice(0, 40) }), ...(typeof server === 'string' && isHost(server) && { server }), ...(id !== null && { id }) }];
   }).slice(-max);
 }
 
@@ -86,7 +92,7 @@ export async function serveClient({ socket, ctx }: { socket: string; ctx: Client
   const server = http.createServer((req, res) => {
     const method = (req.url ?? '').replace(/^\//, '');
     const at = new Date(ctx.nowMs()).toISOString();
-    const done = (entry: Record<string, unknown>): Promise<void> => logLine({ stateDir: ctx.stateDir, entry: { at, method: method.slice(0, 40), ...entry } });
+    const done = (entry: Record<string, unknown>): Promise<void> => logLine({ stateDir: ctx.stateDir, entry: { at, method: method.slice(0, 40), server: ctx.host, ...entry } });
     void (async () => {
       try {
         if (req.method !== 'POST') {

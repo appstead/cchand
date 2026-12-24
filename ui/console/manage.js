@@ -1,7 +1,6 @@
-// Looking after this laptop's sessions: what each one is (its details, and the command that resumes it), and
-// deleting some into cchand's trash, with an Undo that puts them back.
-import { ago, el, modal, short } from '../lib/dom.js';
-import { copyLine } from './moves.js';
+// Looking after this laptop's sessions: the command that resumes one, and deleting some into cchand's trash, with an
+// Undo that puts them back.
+import { el, modal, short } from '../lib/dom.js';
 
 /** A session that can go to the trash: Claude does not write it, and it is not away on a server. */
 export const deletable = (row) => row.state === 'idle' || row.state === 'moved';
@@ -13,27 +12,6 @@ const quoted = (p) => `'${p.replaceAll("'", "'\\''")}'`;
 export function resumeCommand(row) {
   if (!row.cwd) return `claude --resume ${row.id}`;
   return `${row.gone ? `mkdir -p ${quoted(row.cwd)} && ` : ''}cd ${quoted(row.cwd)} && claude --resume ${row.id}`;
-}
-
-/** What one session is, and what can be done with it from here. */
-export function detailsDialog(app, row) {
-  const facts = [
-    ['Project', row.project ?? '—'],
-    ['Folder', row.cwd ?? 'not recorded'],
-    ['Id', row.id],
-    ['Updated', `${ago(row.updatedAt)} · ${new Date(row.updatedAt).toLocaleString()}`],
-  ];
-  const del = el('button', { type: 'button', class: 'ghost bad' }, 'Delete…');
-  del.addEventListener('click', () => (m.close(), deleteDialog(app, [row])));
-  const m = modal(
-    el('h2', {}, row.title ?? row.project ?? short(row.id)),
-    el('dl', { class: 'facts' }, facts.flatMap(([k, v]) => [el('dt', {}, k), el('dd', { class: k === 'Folder' || k === 'Id' ? 'mono small' : '' }, v)])),
-    row.gone ? el('p', { class: 'warn small' }, 'Its folder is gone (a worktree removed, or the folder moved): its code cannot be sent. Claude resumes it in that folder made again, empty; or delete it.') : null,
-    el('p', { class: 'muted small' }, 'Go on with it in a terminal:'),
-    copyLine(resumeCommand(row)),
-    el('div', { class: 'row end' }, deletable(row) ? del : null, el('button', { type: 'button', class: 'ghost', onclick: () => m.close() }, 'Close')),
-  );
-  return m;
 }
 
 /** Asks before deleting; then deletes, and offers to put back what went. */
@@ -62,22 +40,14 @@ export function deleteDialog(app, rows) {
 
 /** What went and what did not, with an Undo for what went. */
 function deletedNotice(app, { trashed, refused }) {
-  const note = el('div', { class: 'banner notice' });
   const undo = el('button', { type: 'button', class: 'ghost small' }, 'Undo');
+  const text = el('span', { class: 'grow' }, trashed.length === 0 ? 'Nothing deleted.' : `Deleted ${trashed.length === 1 ? 'a session' : `${trashed.length} sessions`}.`);
   undo.addEventListener('click', async () => {
     undo.disabled = true;
     const r = await app.call('POST', '/api/sessions/restore', { ids: trashed });
-    note.replaceChildren(el('span', {}, r.json.ok && r.json.refused.length === 0 ? `Put back ${r.json.restored.length === 1 ? 'the session' : `${r.json.restored.length} sessions`}.` : `Not put back: ${(r.json.refused ?? [r.json]).map((x) => x.message).join('; ')}`), close);
+    text.textContent = r.json.ok && r.json.refused.length === 0 ? `Put back ${r.json.restored.length === 1 ? 'the session' : `${r.json.restored.length} sessions`}.` : `Not put back: ${(r.json.refused ?? [r.json]).map((x) => x.message).join('; ')}`;
+    undo.remove();
     await app.reload();
   });
-  const close = el('button', { type: 'button', class: 'ghost small', 'aria-label': 'Dismiss' }, '×');
-  close.addEventListener('click', () => note.remove());
-  const parts = [
-    el('span', {}, trashed.length === 0 ? 'Nothing deleted.' : `Deleted ${trashed.length === 1 ? 'a session' : `${trashed.length} sessions`}.`),
-    trashed.length > 0 ? undo : null,
-    close,
-    refused.length > 0 ? el('ul', { class: 'plain small' }, refused.map((x) => el('li', {}, x.message))) : null,
-  ];
-  note.append(...parts.filter(Boolean));
-  app.notice(note);
+  app.notice(el('div', { class: 'banner' }, text, refused.length > 0 ? el('ul', { class: 'plain small' }, refused.map((x) => el('li', {}, x.message))) : null, trashed.length > 0 ? undo : null));
 }

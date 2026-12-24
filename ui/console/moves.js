@@ -17,7 +17,7 @@ export function copyLine(text) {
   return el('div', { class: 'copy' }, el('code', {}, text), button);
 }
 
-const title = (row) => row.project ?? short(row.id);
+const title = (row) => row.title ?? row.project ?? short(row.id);
 const via = (server) => `/api/servers/${encodeURIComponent(server)}`;
 
 const OUTCOME = {
@@ -49,8 +49,8 @@ export async function follow({ app, m, job, row, jobAt = '/api/job', wait = 1000
   const list = el('ul', { class: 'steps' });
   const bar = el('div', { class: 'bar' }, el('div'));
   const end = el('div', { class: 'end' });
-  const heading = el('h2', {}, { send: 'Sending…', 'bring-back': 'Bringing back…', take: 'Taking…' }[job.kind] ?? 'Moving…');
-  m.box.replaceChildren(heading, el('p', { class: 'muted' }, `${title(row)} · ${short(row.id)}`), list, bar, end);
+  const heading = el('h2', {}, { send: 'Sending…', 'bring-back': 'Bringing back…', take: 'Taking…', install: 'Installing…' }[job.kind] ?? 'Moving…');
+  m.box.replaceChildren(heading, el('p', { class: 'muted' }, row.id === undefined ? title(row) : `${title(row)} · ${short(row.id)}`), list, bar, end);
   for (;;) {
     list.replaceChildren(...job.steps.map((s) => el('li', { class: s.state }, el('span', { class: 'dot' }), el('span', {}, s.label), el('span', { class: 'muted small' }, s.state))));
     bar.firstChild.style.width = `${Math.round((job.steps.filter((s) => s.state === 'done').length / job.steps.length) * 100)}%`;
@@ -63,7 +63,7 @@ export async function follow({ app, m, job, row, jobAt = '/api/job', wait = 1000
     }
     job = r.json.job;
   }
-  heading.textContent = job.state === 'done' ? { send: 'Sent', 'bring-back': 'Back', take: 'Taken' }[job.kind] : job.state === 'failed' ? 'Stopped' : heading.textContent;
+  heading.textContent = job.state === 'done' ? { send: 'Sent', 'bring-back': 'Back', take: 'Taken', install: 'Installed' }[job.kind] : job.state === 'failed' ? 'Stopped' : heading.textContent;
   if (job.state === 'failed') {
     end.append(el('p', { class: 'error' }, job.failure.message));
     if (job.failure.findings) end.append(el('ul', { class: 'findings' }, job.failure.findings.map((f) => el('li', {}, el('code', {}, `${f.file}${f.line === null || f.line === undefined ? '' : `:${f.line}`}`), ` ${f.what}`))));
@@ -72,12 +72,14 @@ export async function follow({ app, m, job, row, jobAt = '/api/job', wait = 1000
     if (r.for) end.append(el('p', {}, `It waits on ${r.server} for ${r.for.name}, which takes it with Take here.`));
     else if (r.attach) end.append(el('p', {}, 'Claude runs it on the server now. Join it there:'), copyLine(r.attach.join(' ')));
     else end.append(el('p', {}, 'Claude runs it on the server now.'));
+  } else if (job.state === 'done' && job.kind === 'install') {
+    end.append(el('p', {}, `cchand is on ${title(row)}. This page connects to it now; then sign Claude in there.`));
   } else if (job.state === 'done') end.append(...arrived(job.result ?? {}, row.id));
-  end.append(el('div', { class: 'row end' }, el('button', { type: 'button', onclick: () => (m.close(), void app.reload()) }, 'Close')));
+  end.append(el('div', { class: 'row end' }, el('button', { type: 'button', onclick: () => (m.close(), app.changed(), void app.reload()) }, 'Close')));
   return job;
 }
 
-async function begin({ app, m, path, body, row, jobAt }) {
+export async function begin({ app, m, path, body, row, jobAt }) {
   const r = await app.call('POST', path, body);
   if (r.json.job === undefined) return void m.box.append(el('p', { class: 'error' }, r.json.message));
   return follow({ app, m, job: r.json.job, row, jobAt, wait: app.wait });
@@ -225,6 +227,7 @@ export function moveDialog(app, row, server) {
             const r = await app.call('POST', `${via(server)}/park`, { id: row.id, laptop: select.value });
             if (!r.json.ok) return void (error.textContent = r.json.message);
             m.close();
+            app.changed();
             await app.reload();
           },
         },

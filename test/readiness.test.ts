@@ -53,6 +53,11 @@ test('parseLogin: a login that ran out reads as expired only when claude also sa
   assert.deepEqual(parseLogin({ stdout: JSON.stringify({ loggedIn: false, loginExpiresAt: '2027-01-01T00:00:00Z' }), nowMs: NOW }), { state: 'signed-out' });
 });
 
+test('parseLogin: whose sign-in it is, when claude says', () => {
+  assert.deepEqual(parseLogin({ stdout: JSON.stringify({ loggedIn: true, email: 'you@example.com' }), nowMs: NOW }), { state: 'signed-in', expiresAt: null, email: 'you@example.com' });
+  assert.deepEqual(parseLogin({ stdout: JSON.stringify({ loggedIn: true, email: 7 }), nowMs: NOW }), { state: 'signed-in', expiresAt: null });
+});
+
 test('parseLogin: output it cannot read is unknown, and so not ready', () => {
   assert.deepEqual(parseLogin({ stdout: 'Not logged in. Run claude auth login to authenticate.', nowMs: NOW }), { state: 'unknown' });
   assert.deepEqual(parseLogin({ stdout: JSON.stringify({ loggedIn: 'yes' }), nowMs: NOW }), { state: 'unknown' });

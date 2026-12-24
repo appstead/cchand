@@ -45,9 +45,9 @@ test('serve --embed: one JSON line of port and token, a page and API for that to
     const page = await get({ port, path: `/?token=${token}&embed=1&page=sessions` });
     assert.equal(page.status, 200);
     assert.match(page.text, /src="\/embed.js"/);
-    assert.match(String(page.headers['content-security-policy']), /script-src 'self'/);
+    assert.match(String(page.headers['content-security-policy']), /script-src 'self'.*font-src 'self'/);
     assert.equal(page.headers['cross-origin-resource-policy'], 'same-origin');
-    for (const p of ['/embed.js', '/style.css', '/lib/dom.js', '/lib/bot.js', '/console/app.js', '/console/servers.js', '/console/tasks.js']) assert.equal((await get({ port, path: p })).status, 200, p);
+    for (const p of ['/embed.js', '/console.css', '/onest-latin.woff2', '/onest-cyrillic.woff2', '/lib/dom.js', '/lib/bot.js', ...['app', 'header', 'host', 'icons', 'manage', 'moves', 'parts', 'servers', 'session', 'sessions', 'setup', 'tasks'].map((f) => `/console/${f}.js`)]) assert.equal((await get({ port, path: p })).status, 200, p);
     for (const p of ['/console/', '/console/../app.js', '/ui/embed.js', '/app.js']) assert.equal((await get({ port, path: p })).status, 404, p);
     for (const p of ['/app.js', '/embed.html', '/../package.json']) assert.equal((await get({ port, path: p })).status, 404, p);
 
@@ -57,6 +57,10 @@ test('serve --embed: one JSON line of port and token, a page and API for that to
     assert.ok(body.laptop.name.length > 0);
     for (const headers of [{}, { [TOKEN_HEADER]: 'A'.repeat(43) }, { authorization: `Bearer ${token}` }]) assert.equal((await get({ port, path: '/api/me', headers })).status, 403, JSON.stringify(headers));
     for (const host of ['evil.example', `localhost.evil.example:${port}`, `127.0.0.1:${port + 1}`]) assert.equal((await get({ port, path: '/api/me', headers: { host, [TOKEN_HEADER]: token } })).status, 421, host);
+
+    const news = (headers: Record<string, string>) => get({ port, path: '/claudestrator/news', headers });
+    assert.deepEqual([(await news({ 'x-claudestrator-token': token })).status, (await news({ 'x-claudestrator-token': token })).text], [200, 'null'], 'no server: nothing to say');
+    for (const headers of [{}, { [TOKEN_HEADER]: token }, { 'x-claudestrator-token': 'A'.repeat(43) }]) assert.equal((await news(headers)).status, 403, JSON.stringify(headers));
 
     child.stdin.end();
     assert.equal(await exited, 0);

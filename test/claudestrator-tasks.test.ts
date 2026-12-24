@@ -10,7 +10,7 @@ import type { Server, TaskMachine } from '../src/servers.js';
 const ORACLE: Server = { name: 'oracle', ssh: 'claudestrator-oracle', reachableForPhone: false };
 const BOX: Server = { name: 'box', ssh: 'me@box', reachableForPhone: false };
 const MACHINES: TaskMachine[] = [{ name: 'droplet', ssh: 'claudestrator-oracle', workspace: '~/workspace', cli: '~/.local/bin/claudestrator' }];
-const LINE = { taskId: 'CP-1487', title: 'Bet buttons', scenario: 'deliver', status: 'Plan approval', state: 'waiting', updatedAt: '2026-12-14T18:07:42.023Z' };
+const LINE = { taskId: 'SHOP-87', title: 'Cart buttons', scenario: 'deliver', status: 'Plan approval', state: 'waiting', updatedAt: '2026-12-14T18:07:42.023Z' };
 
 function remotes(answer: () => ExecResult | Error) {
   const ran: { host: string; command: string; args: readonly string[] }[] = [];
@@ -29,9 +29,9 @@ function remotes(answer: () => ExecResult | Error) {
 }
 
 test('parseTaskList: the task lines, one out of form left out; not a list is null', () => {
-  assert.deepEqual(parseTaskList([LINE, { title: 'no id' }, 7, { taskId: 'T-2', offeredTo: 'laptop', title: 3 }]), [
-    { id: 'CP-1487', title: 'Bet buttons', status: 'Plan approval', state: 'waiting', scenario: 'deliver', updatedAt: '2026-12-14T18:07:42.023Z', offeredTo: null },
-    { id: 'T-2', title: 'T-2', status: '', state: '', scenario: null, updatedAt: null, offeredTo: 'laptop' },
+  assert.deepEqual(parseTaskList([LINE, { title: 'no id' }, 7, { taskId: 'T-2', offeredTo: 'laptop', title: 3, issue: 'SHOP-7', repos: ['api', 4], steps: [{ kind: 'agent', status: 'done', agent: 'planner' }, { kind: 'human' }, 'x'] }]), [
+    { id: 'SHOP-87', title: 'Cart buttons', status: 'Plan approval', state: 'waiting', scenario: 'deliver', updatedAt: '2026-12-14T18:07:42.023Z', offeredTo: null, issue: null, repos: [], steps: [] },
+    { id: 'T-2', title: 'T-2', status: '', state: '', scenario: null, updatedAt: null, offeredTo: 'laptop', issue: 'SHOP-7', repos: ['api'], steps: [{ kind: 'agent', status: 'done', agent: 'planner', repo: '' }] },
   ]);
   assert.equal(parseTaskList({ taskId: 'T-1' }), null);
 });
@@ -48,7 +48,7 @@ test("serverTasks: the machine's command line runs in its home with its workspac
   const read = serverTasks({ remoteOf, nowMs: () => now }).list;
   const [oracle, box] = await read({ servers: [ORACLE, BOX], machines: MACHINES });
   assert.deepEqual(ran, [{ host: 'claudestrator-oracle', command: '.local/bin/claudestrator', args: ['tasks', '--json', '--workspace', 'workspace'] }]);
-  assert.deepEqual([oracle?.machine, oracle?.tasks?.map((t) => t.id), oracle?.error], ['droplet', ['CP-1487'], undefined]);
+  assert.deepEqual([oracle?.machine, oracle?.tasks?.map((t) => t.id), oracle?.error], ['droplet', ['SHOP-87'], undefined]);
   assert.deepEqual(box, { server: 'box', machine: null, tasks: null });
 
   now = 5_000;
@@ -81,7 +81,7 @@ test('serverTasks: one that cannot be read says why, and shows the last list rea
 test('actOnTask: each action is its claudestrator command there, in the workspace; its error as it says it, a bad id never sent', async () => {
   let answer: ExecResult = { code: 0, stdout: '{"taskId":"T-1","stopped":true}', stderr: '' };
   const { ran, remoteOf } = remotes(() => answer);
-  const at = { remote: remoteOf('claudestrator-oracle'), machine: MACHINES[0]!, taskId: 'CP-1384' };
+  const at = { remote: remoteOf('claudestrator-oracle'), machine: MACHINES[0]!, taskId: 'SHOP-84' };
   assert.deepEqual(await actOnTask({ ...at, action: { kind: 'stop' } }), { ok: true, value: { taskId: 'T-1', stopped: true } });
   await actOnTask({ ...at, action: { kind: 'resume' } });
   await actOnTask({ ...at, action: { kind: 'bring', to: 'mac.local' } });
@@ -90,7 +90,7 @@ test('actOnTask: each action is its claudestrator command there, in the workspac
   const tail = ['--json', '--workspace', 'workspace'];
   assert.deepEqual(
     ran.map((r) => r.args),
-    [['stop', 'CP-1384', ...tail], ['resume', 'CP-1384', ...tail], ['handoff', 'offer', 'CP-1384', '--to', 'mac.local', ...tail], ['answer', 'CP-1384', 'change', '--feedback', 'Keep v1; no $(rm)', ...tail], ['answer', 'CP-1384', 'confirm', '--yes', ...tail]],
+    [['stop', 'SHOP-84', ...tail], ['resume', 'SHOP-84', ...tail], ['handoff', 'offer', 'SHOP-84', '--to', 'mac.local', ...tail], ['answer', 'SHOP-84', 'change', '--feedback', 'Keep v1; no $(rm)', ...tail], ['answer', 'SHOP-84', 'confirm', '--yes', ...tail]],
   );
 
   answer = { code: 1, stdout: '', stderr: '{"error":{"code":"needs_yes","message":"confirm pushes 2 branches"}}\n' };
@@ -103,11 +103,11 @@ test('actOnTask: each action is its claudestrator command there, in the workspac
 });
 
 test('taskQuestion: the question and its options, from its status there; none when it waits for nothing', async () => {
-  let value: object = { taskId: 'CP-1384', status: 'Plan approval', checkpoint: { id: 'approve-plan', options: ['approve', 'change', 'stop', 'Rm -rf'], text: '## Plan' } };
+  let value: object = { taskId: 'SHOP-84', status: 'Plan approval', checkpoint: { id: 'approve-plan', options: ['approve', 'change', 'stop', 'Rm -rf'], text: '## Plan' } };
   const { ran, remoteOf } = remotes(() => ({ code: 0, stdout: JSON.stringify(value), stderr: '' }));
-  const at = { remote: remoteOf('claudestrator-oracle'), machine: MACHINES[0]!, taskId: 'CP-1384' };
+  const at = { remote: remoteOf('claudestrator-oracle'), machine: MACHINES[0]!, taskId: 'SHOP-84' };
   assert.deepEqual(await taskQuestion(at), { ok: true, status: 'Plan approval', question: { id: 'approve-plan', options: ['approve', 'change', 'stop'], text: '## Plan' } });
-  assert.deepEqual(ran[0]?.args, ['status', 'CP-1384', '--json', '--workspace', 'workspace']);
-  value = { taskId: 'CP-1384', status: 'Running', checkpoint: null };
+  assert.deepEqual(ran[0]?.args, ['status', 'SHOP-84', '--json', '--workspace', 'workspace']);
+  value = { taskId: 'SHOP-84', status: 'Running', checkpoint: null };
   assert.deepEqual(await taskQuestion(at), { ok: true, status: 'Running', question: null });
 });

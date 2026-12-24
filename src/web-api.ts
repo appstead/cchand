@@ -1,15 +1,17 @@
 // The web UI's API calls, each a thin step over what the CLI already does.
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import { cancelLogin, finishLogin, startLogin } from './claude-login.js';
 import { exec, type Runner } from './exec.js';
 import { parseLaptopId, type LaptopId } from './laptop-id.js';
 import { laptopList } from './laptop-link.js';
-import { knownLaptops, readOrigins } from './laptops.js';
+import { knownLaptops, readOrigins, type KnownLaptop } from './laptops.js';
 import { parkRunning, unpark } from './parked.js';
 import { checkReadiness, type Readiness } from './readiness.js';
 import { readMoved } from './parked-records.js';
 import { parseSessionId, type SessionId } from './session-id.js';
-import { paneTail, stopTmux, typeReply } from './tmux.js';
+import { atMenu, menuOf } from './pane-menu.js';
+import { choose, paneTail, stopTmux, typeReply } from './tmux.js';
 import { findSession } from './sessions.js';
 import { transcriptTail } from './transcript-tail.js';
 import { serverChanges } from './server-changes.js';
@@ -106,11 +108,13 @@ export function webRoutes(ctx: WebContext): Routes {
   return {
     'GET /api/me': async ({ device, via }) => ({ status: 200, body: { ok: true, via, device: { id: device.id, name: device.name, pairedAt: device.pairedAt } } }),
 
-    'GET /api/status': async () => {
+    'GET /api/status': async ({ via }) => {
       // Whether each tunnel is up, without asking the laptops anything: their logs stay quiet.
-      const up = async (l: { id: LaptopId; name: string }) => ({ id: l.id, name: l.name, connected: await listening(serverPaths(ctx.home).laptopSocket(l.id)) });
+      const up = async (l: KnownLaptop) => ({ id: l.id, name: l.name, seenAt: l.seenAt, connected: await listening(serverPaths(ctx.home).laptopSocket(l.id)) });
       const [claude, laptops] = await Promise.all([ready(), knownLaptops({ home: ctx.home }).then((all) => Promise.all(all.map(up)))]);
-      return { status: 200, body: { ok: true, claude, laptops } };
+      // Whose sign-in it is goes to the owner's own laptop only, not through the tunnel.
+      const login = via === 'owner' || claude.login.state !== 'signed-in' ? claude.login : { state: claude.login.state, expiresAt: claude.login.expiresAt };
+      return { status: 200, body: { ok: true, claude: { ...claude, login }, laptops, upSince: new Date(ctx.nowMs() - os.uptime() * 1000).toISOString() } };
     },
 
     'GET /api/sessions': async () => {
@@ -170,7 +174,7 @@ export function webRoutes(ctx: WebContext): Routes {
       if (id === null) return notHere;
       const session = await findSession({ claudeDir: serverPaths(ctx.home).claude, id });
       if (session === null) return notHere;
-      return { status: 200, body: { ok: true, said: await transcriptTail(session.file) } };
+      return { status: 200, body: { ok: true, said: await transcriptTail({ file: session.file, steps: query.get('steps') === '1' }) } };
     },
 
     'GET /api/changes': async ({ query }) => {
@@ -193,7 +197,7 @@ export function webRoutes(ctx: WebContext): Routes {
       const id = await hereId(query.get('id'));
       if (id === null) return notHere;
       const tail = await paneTail({ runner: ctx.runner, id });
-      return { status: 200, body: { ok: true, running: tail !== null, tail: tail ?? '' } };
+      return { status: 200, body: { ok: true, running: tail !== null, tail: tail ?? '', menu: tail === null ? null : menuOf(tail), atMenu: tail !== null && atMenu(tail) } };
     },
 
     'POST /api/reply': async ({ body }) => {
@@ -202,6 +206,16 @@ export function webRoutes(ctx: WebContext): Routes {
       if (id === null) return notHere;
       const r = await typeReply({ runner: ctx.runner, id, text: typeof rec['text'] === 'string' ? rec['text'] : '' });
       return r.ok ? { status: 200, body: { ok: true } } : { status: r.reason === 'bad_text' ? 400 : 409, body: r };
+    },
+
+    /** Picks an option of the menu Claude waits at. */
+    'POST /api/choose': async ({ body }) => {
+      const id = await hereId(field(body, 'id'));
+      if (id === null) return notHere;
+      const [n, label] = [field(body, 'n'), field(body, 'label')];
+      if (typeof n !== 'number' || typeof label !== 'string') return { status: 400, body: { ok: false, reason: 'bad_request', message: 'name the option by its number and label' } };
+      const r = await choose({ runner: ctx.runner, id, n, label });
+      return r.ok ? { status: 200, body: { ok: true } } : { status: 409, body: r };
     },
 
     'GET /api/job': async ({ query }) => {
